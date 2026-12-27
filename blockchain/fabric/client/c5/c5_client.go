@@ -1,4 +1,4 @@
-//	proposal_build_ns     contract.NewProposal(...)
+// proposal_build_ns     contract.NewProposal(...)
 package c5
 
 import (
@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"sync"
 
 	"c5full/blockchain/experiments/backend"
@@ -68,6 +69,10 @@ func (f *FabricC5) QueryC5FinalizedState(_ context.Context, taskID string) (*bac
 
 func (f *FabricC5) QueryC5AcceptedDeliveries(_ context.Context, taskID string) (*backend.Reply, error) {
 	return f.evaluate("C5Contract:QueryC5AcceptedDeliveries", taskID)
+}
+
+func (f *FabricC5) QueryC5AcceptedDelivery(_ context.Context, taskID string, index1Based int) (*backend.Reply, error) {
+	return f.evaluate("C5Contract:QueryC5AcceptedDelivery", taskID, strconv.Itoa(index1Based))
 }
 
 func (f *FabricC5) BenchmarkVerifyC5(ctx context.Context, taskID, payloadHex, benchRequestID string) (*backend.Reply, error) {
@@ -133,4 +138,15 @@ func (f *FabricC5) remember(r *backend.Reply, t backend.Timing) {
 	f.mu.Lock()
 	f.timings[r] = t
 	f.mu.Unlock()
+}
+func (f *FabricC5) NextC5() (string, error) {
+	r, e := f.evaluate("C5Contract:NextC5")
+	return string(r.Raw), e
+}
+func (f *FabricC5) EnrollC5(payload string) (*backend.Reply, error) {
+	return f.submit(context.Background(), "C5Contract:EnrollC5", payload)
+}
+func (f *FabricC5) ReadC5(id, stage string) ([]byte, error) {
+	r, e := f.evaluate("C5Contract:ReadC5", id, stage)
+	return r.Raw, e
 }

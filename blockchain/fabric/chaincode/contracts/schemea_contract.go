@@ -3,6 +3,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"strconv"
 
 	"github.com/hyperledger/fabric-contract-api-go/contractapi"
 
@@ -47,6 +48,22 @@ func (s *SchemeAContract) VerifySchemeAOutput(ctx contractapi.TransactionContext
 	}
 	logTiming(txID(ctx), "SchemeAContract", "VerifySchemeAOutput", "SchemeA", v)
 	return stripTiming(v), nil
+}
+
+func (s *SchemeAContract) QuerySchemeAAcceptedOutput(ctx contractapi.TransactionContextInterface, taskID string, serverIndex int) (string, error) {
+	l, err := ledgerOf(ctx)
+	if err != nil {
+		return "", err
+	}
+	raw, err := l.GetState(verify.KeySAOutPrefix + taskID + ":" + strconv.Itoa(serverIndex))
+	if err != nil {
+		return "", err
+	}
+	var rec model.AcceptedSchemeAOutput
+	if json.Unmarshal(raw, &rec) != nil || rec.Submission == nil || rec.TaskID != taskID || rec.ServerIndex != serverIndex {
+		return "", model.Reject(model.CodeMalformedRecord, "full accepted output unavailable")
+	}
+	return string(raw), nil
 }
 
 func (s *SchemeAContract) QuerySchemeAAcceptedOutputs(ctx contractapi.TransactionContextInterface, taskID string) (string, error) {

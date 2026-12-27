@@ -308,3 +308,10 @@ func vkHashOf(dir string) string {
 	}
 	return m.SHA256VK
 }
+func mustHex(h string) []byte {
+	b, err := hex.DecodeString(h)
+	if err != nil {
+		panic("harness: bad hex")
+	}
+	return b
+}

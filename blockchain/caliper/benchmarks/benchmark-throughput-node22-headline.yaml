@@ -1,0 +1,167 @@
+test:
+  name: c5-benchmark-throughput-node22-headline
+  description: "FINAL headline Caliper (Node 22): 1/5/10/20 TPS for C5-PRODUCTION and SA-REGISTERED"
+  workers:
+    type: local
+    number: 2
+  rounds:
+    - label: warmup-1tps-c5
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts:
+          tps: 1
+      workload:
+        module: workloads/benchmarkThroughput.js
+        arguments:
+          scheme: c5
+          contractId: c5bc
+          invokerIdentity: User1
+          roundTag: warmup-1tps-c5
+          payloadFile: fixtures/c5_payload.real.json
+
+    - label: c5-1tps
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts:
+          tps: 1
+      workload:
+        module: workloads/benchmarkThroughput.js
+        arguments:
+          scheme: c5
+          contractId: c5bc
+          invokerIdentity: User1
+          roundTag: c5-1tps
+          payloadFile: fixtures/c5_payload.real.json
+
+    - label: c5-5tps
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts:
+          tps: 5
+      workload:
+        module: workloads/benchmarkThroughput.js
+        arguments:
+          scheme: c5
+          contractId: c5bc
+          invokerIdentity: User1
+          roundTag: c5-5tps
+          payloadFile: fixtures/c5_payload.real.json
+
+    - label: c5-10tps
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts:
+          tps: 10
+      workload:
+        module: workloads/benchmarkThroughput.js
+        arguments:
+          scheme: c5
+          contractId: c5bc
+          invokerIdentity: User1
+          roundTag: c5-10tps
+          payloadFile: fixtures/c5_payload.real.json
+
+    - label: c5-20tps
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts:
+          tps: 20
+      workload:
+        module: workloads/benchmarkThroughput.js
+        arguments:
+          scheme: c5
+          contractId: c5bc
+          invokerIdentity: User1
+          roundTag: c5-20tps
+          payloadFile: fixtures/c5_payload.real.json
+
+    - label: warmup-1tps-schemea
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts:
+          tps: 1
+      workload:
+        module: workloads/benchmarkThroughput.js
+        arguments:
+          scheme: schemea
+          contractId: c5bc
+          invokerIdentity: User1
+          roundTag: warmup-1tps-schemea
+          payloadFile: fixtures/schemea_payload.real.json
+
+    - label: schemea-1tps
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts:
+          tps: 1
+      workload:
+        module: workloads/benchmarkThroughput.js
+        arguments:
+          scheme: schemea
+          contractId: c5bc
+          invokerIdentity: User1
+          roundTag: schemea-1tps
+          payloadFile: fixtures/schemea_payload.real.json
+
+    - label: schemea-5tps
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts:
+          tps: 5
+      workload:
+        module: workloads/benchmarkThroughput.js
+        arguments:
+          scheme: schemea
+          contractId: c5bc
+          invokerIdentity: User1
+          roundTag: schemea-5tps
+          payloadFile: fixtures/schemea_payload.real.json
+
+    - label: schemea-10tps
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts:
+          tps: 10
+      workload:
+        module: workloads/benchmarkThroughput.js
+        arguments:
+          scheme: schemea
+          contractId: c5bc
+          invokerIdentity: User1
+          roundTag: schemea-10tps
+          payloadFile: fixtures/schemea_payload.real.json
+
+    - label: schemea-20tps
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts:
+          tps: 20
+      workload:
+        module: workloads/benchmarkThroughput.js
+        arguments:
+          scheme: schemea
+          contractId: c5bc
+          invokerIdentity: User1
+          roundTag: schemea-20tps
+          payloadFile: fixtures/schemea_payload.real.json
+
+monitors:
+  resource:
+    - module: docker
+      options:
+        interval: 3
+        containers:
+          - /peer0.org1.example.com
+          - /peer0.org2.example.com
+          - /orderer.example.com
+          - /c5bc-ccaas

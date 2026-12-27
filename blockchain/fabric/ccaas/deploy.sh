@@ -12,7 +12,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BLOCKCHAIN_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-REPO_ROOT="$(cd "${BLOCKCHAIN_DIR}/.." && pwd)"
 
 # shellcheck source=/dev/null
 source "${BLOCKCHAIN_DIR}/fabric/network/version-lock.env"
@@ -37,17 +36,6 @@ PACKAGE_DIR="${BUILD_DIR}/package"
 PACKAGE_FILE="${PACKAGE_DIR}/${CC_NAME}.tar.gz"
 CC_LABEL="${CC_NAME}_${CC_VERSION}"
 
-PREPARE_ONLY=0
-NO_START=0
-for arg in "$@"; do
-  case "$arg" in
-    --prepare-only) PREPARE_ONLY=1 ;;
-    --no-start)     NO_START=1 ;;
-    -h|--help)      sed -n '2,12p' "${BASH_SOURCE[0]}"; exit 0 ;;
-    *) echo "unknown argument: $arg" >&2; exit 2 ;;
-  esac
-done
-
 log()  { printf '[deploy] %s\n' "$*"; }
 fail() { printf '[deploy][FAIL] %s\n' "$*" >&2; exit 1; }
 
@@ -58,23 +46,7 @@ sed -e "s|@@CC_ADDRESS@@|${CC_ADDRESS}|g" \
     -e "s|@@DIAL_TIMEOUT@@|${DIAL_TIMEOUT}|g" \
     "${SCRIPT_DIR}/connection.json.tmpl" > "${PKGSRC_DIR}/connection.json"
 
-cat > "${PKGSRC_DIR}/metadata.json" <<EOF
-{
-  "type": "ccaas",
-  "label": "${CC_LABEL}"
-}
-EOF
-
-if [[ "$PREPARE_ONLY" == "1" || "${VIA_NETWORK_SCRIPT:-0}" == "1" ]]; then
-  cp "${PKGSRC_DIR}/connection.json" "${SCRIPT_DIR}/connection.json"
-  log "copied connection.json -> ${SCRIPT_DIR}/connection.json (for network.sh deployCCAAS -ccp)"
-fi
-
-if [[ "$PREPARE_ONLY" == "1" ]]; then
-  log "prepare-only: skipping package/install/approve/commit/run"
-  exit 0
-fi
-
+[[ "${C5_REGISTRAR_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] || fail "run fabric/network/up.sh to bind Org1 User1"
 command -v peer >/dev/null 2>&1 || fail "peer CLI not found (export PATH=${FABRIC_SAMPLES_DIR}/bin:\$PATH)"
 [[ -f "${NETWORK_DIR}/scripts/envVar.sh" ]] || fail "envVar.sh not found: ${NETWORK_DIR}/scripts/envVar.sh"
 export PATH="${FABRIC_SAMPLES_DIR}/bin:${PATH}"
@@ -82,6 +54,7 @@ export FABRIC_CFG_PATH="${FABRIC_SAMPLES_DIR}/config"
 # envVar.sh locates scripts/utils.sh through TEST_NETWORK_HOME, whose default is
 # $PWD; this script runs from blockchain/, so it must be exported explicitly.
 export TEST_NETWORK_HOME="${NETWORK_DIR}"
+cd "$NETWORK_DIR"
 # envVar.sh and utils.sh are not nounset-safe, so -u is disabled around them.
 set +u
 # shellcheck source=/dev/null
@@ -113,7 +86,8 @@ EOF
 tar -C "${PKG_TMP}/src" -czf "${PKG_TMP}/pkg/code.tar.gz" .
 mkdir -p "$PACKAGE_DIR"
 tar -C "${PKG_TMP}/pkg" -czf "$PACKAGE_FILE" metadata.json code.tar.gz
-rm -rf "$PKG_TMP"
+rm -f "$PKG_TMP/src/connection.json" "$PKG_TMP/pkg/metadata.json" "$PKG_TMP/pkg/code.tar.gz"
+rmdir "$PKG_TMP/src" "$PKG_TMP/pkg" "$PKG_TMP"
 log "package file: ${PACKAGE_FILE} ($(wc -c <"$PACKAGE_FILE" | tr -d ' ')B)"
 PACKAGE_ID="$(peer lifecycle chaincode calculatepackageid "$PACKAGE_FILE")"
 [[ -n "$PACKAGE_ID" ]] || fail "cannot compute package id"
@@ -162,21 +136,14 @@ peer lifecycle chaincode commit -o "localhost:${ORDERER_PORT}" \
 log "== querycommitted =="
 peer lifecycle chaincode querycommitted --channelID "$CHANNEL" --name "$CC_NAME" --output json
 
-if [[ "$NO_START" == "1" ]]; then
-  log "--no-start: start the chaincode server manually with at least:"
-  log "  docker run -d --name ${CC_CONTAINER_NAME} --network ${DOCKER_NETWORK} \\"
-  log "    -e CHAINCODE_ID=${PACKAGE_ID} -e CHAINCODE_SERVER_ADDRESS=0.0.0.0:${CCAAS_SERVER_PORT} \\"
-  log "    -e C5_VK_DIR=/opt/chaincode/artifacts/c5_l1_507 ${CC_IMAGE}"
-  exit 0
-fi
-
 log "== docker run ${CC_CONTAINER_NAME} =="
-docker rm -f "$CC_CONTAINER_NAME" >/dev/null 2>&1 || true
+
 # CHAINCODE_ID must equal the package id; the server address must bind 0.0.0.0 so
 # peers can reach it; C5_VK_DIR is checked against the manifest on startup.
 # The image contains vk.bin only, never pk.bin or ccs.bin.
 docker run -d --name "$CC_CONTAINER_NAME" \
   --network "$DOCKER_NETWORK" \
+  -e C5_REGISTRAR_SHA256="$C5_REGISTRAR_SHA256" \
   -e CHAINCODE_ID="$PACKAGE_ID" \
   -e CHAINCODE_SERVER_ADDRESS="0.0.0.0:${CCAAS_SERVER_PORT}" \
   -e C5_VK_DIR=/opt/chaincode/artifacts/c5_l1_507 \

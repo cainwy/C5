@@ -36,6 +36,9 @@ func InitResources(dir string) (*Resources, error) {
 	if err != nil {
 		return nil, fmt.Errorf("contracts: load manifest: %w", err)
 	}
+	if m.SHA256VK != verify.VK {
+		return nil, fmt.Errorf("contracts: VK digest differs from the build pin")
+	}
 	if !verify.CanonicalConstraints(m.L, m.Constraints) {
 		return nil, fmt.Errorf("contracts: canonical profile required (L in {1,2,4} with matched constraints), got L=%d constraints=%d",
 			m.L, m.Constraints)

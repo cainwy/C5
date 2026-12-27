@@ -356,6 +356,32 @@ func errfProfile(format string, a ...any) error {
 }
 
 func (t *Task) BuildFixture(x, y *big.Int, seedSuffix string) (*Fixture, error) {
+	fx, err := t.buildShared(x, y, seedSuffix)
+	if err != nil {
+		return nil, err
+	}
+	fx.X, fx.Y = x, y
+	fx.Expected = new(big.Int).Mul(x, y)
+	fx.Expected.Mod(fx.Expected, t.ScalarMod)
+	return fx, nil
+}
+
+// BuildComputation runs the existing VSS/Beaver path without a plaintext
+// reference. Keep Fixture private and export only the public transcript.
+func (t *Task) BuildComputation(x, y *big.Int, seedSuffix string) (*Fixture, error) {
+	if t.T < 1 || t.N < t.T || t.M < 1 || x == nil || y == nil ||
+		x.Sign() < 0 || y.Sign() < 0 || x.Cmp(t.ScalarMod) >= 0 || y.Cmp(t.ScalarMod) >= 0 {
+		return nil, errfProfile("invalid counts or inputs outside the sharing field")
+	}
+	// P = sQ + 1 can be one bit shorter than the nominal M/N profile.
+	if p := t.Profile; p != nil && (t.Group.P.BitLen() != p.PrimeBits || t.ScalarMod.BitLen() != p.QBits) {
+		return nil, errfProfile("%s requires %d/%d bits, got %d/%d", p.ID,
+			p.PrimeBits, p.QBits, t.Group.P.BitLen(), t.ScalarMod.BitLen())
+	}
+	return t.buildShared(x, y, seedSuffix)
+}
+
+func (t *Task) buildShared(x, y *big.Int, seedSuffix string) (*Fixture, error) {
 	g := t.Group
 	mod := t.ScalarMod
 	r := newSeedReader(t.Seed + "::" + seedSuffix)
@@ -425,10 +451,7 @@ func (t *Task) BuildFixture(x, y *big.Int, seedSuffix string) (*Fixture, error) 
 		return nil, err
 	}
 
-	fx := &Fixture{Task: t, X: x, Y: y, Contract: st}
-	expect := new(big.Int).Mul(x, y)
-	expect.Mod(expect, mod)
-	fx.Expected = expect
+	fx := &Fixture{Task: t, Contract: st}
 
 	for i := 0; i < t.N; i++ {
 		xi := xSet.Shares[i].S
@@ -495,6 +518,10 @@ func (fx *Fixture) TamperServerCiphertext(serverIdx1Based, chunk int) {
 }
 
 func (fx *Fixture) RecoverOutputWithTable(serverIndices []int, bsgsTable *schemeafaithful.BSGSTable) (*big.Int, error) {
+	return fx.recover(serverIndices, bsgsTable, true)
+}
+
+func (fx *Fixture) recover(serverIndices []int, bsgsTable *schemeafaithful.BSGSTable, legacyCheck bool) (*big.Int, error) {
 	t := fx.Task
 	g := t.Group
 	mod := t.ScalarMod
@@ -517,13 +544,13 @@ func (fx *Fixture) RecoverOutputWithTable(serverIndices []int, bsgsTable *scheme
 			} else {
 				v = g.BSGS(gv, t.EG.ChunkBits)
 			}
-			if v.Sign() < 0 {
+			if v.Sign() < 0 || (!legacyCheck && v.BitLen() > t.EG.ChunkBits) {
 				return nil, errfDecrypt(idx)
 			}
 			vs[j] = v
 		}
 		zvals[k] = g.Recombine(vs, t.EG)
-		if zvals[k].Cmp(fx.Servers[idx-1].ZShare) != 0 {
+		if (legacyCheck && zvals[k].Cmp(sm.ZShare) != 0) || (!legacyCheck && zvals[k].Cmp(mod) >= 0) {
 			return nil, errfDecrypt(idx)
 		}
 	}

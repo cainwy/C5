@@ -114,8 +114,12 @@ func VerifyRegisteredCtx(rec *model.PublicTaskRecord) error {
 	if err != nil {
 		return err
 	}
+	domain := "post-mpc-delivery"
+	if rec.TaskVer == 2 {
+		domain = m1.ExecutionDomain
+	}
 	want := host.EncodeC5E1([][2]string{
-		{"pid", "C5"}, {"ver", "\x00\x01"}, {"domainId", "post-mpc-delivery"},
+		{"pid", "C5"}, {"ver", "\x00\x01"}, {"domainId", domain},
 		{"tau", rec.Tau}, {"taskVersion", string(host.U32Bytes(rec.TaskVer))}, {"serverSetId", "srvset"},
 		{"receiverId", "rcvr"}, {"PK_R", string(host.EncodePoint(t.ReceiverPK, false))},
 		{"n", string(host.U32Bytes(rec.N))}, {"f", string(host.U32Bytes(rec.F))}, {"L", string(host.U32Bytes(rec.L))},

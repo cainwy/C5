@@ -29,9 +29,10 @@ func main() {
 
 	c5 := &contracts.C5Contract{Res: res}
 	sa := &contracts.SchemeAContract{}
+	gaiecc := &contracts.GaiECContract{}
 	bench := &contracts.BenchmarkContract{Res: res}
 
-	cc, err := contractapi.NewChaincode(c5, sa, bench)
+	cc, err := contractapi.NewChaincode(c5, sa, gaiecc, bench)
 	if err != nil {
 		log.Panicf("cc: create chaincode: %v", err)
 	}

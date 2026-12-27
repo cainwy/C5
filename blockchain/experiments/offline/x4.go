@@ -1,9 +1,14 @@
-// x4.go implements the authenticated recovery-delivery volume of Fig. 5:
+// x4.go implements the authenticated recovery-delivery volume of Fig. 6:
 // (n,f) in {(3,1),(5,2),(9,4)} x L in {1..64}, t=f+1 deliveries per point.
 package offline
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"math/big"
+	"os"
 	"path/filepath"
+	"time"
 
 	"c5full/internal/c5/m1"
 )
@@ -47,14 +52,14 @@ func RunX4(outDir string) {
 	res := &x4Result{
 		Schema:       "c5-delivery-volume-v1",
 		MeasuredBy:   "derived from the delivery message format; the L=1 point is checked against a real recovery",
-		GeneratedUTC: timeNowUTC(),
+		GeneratedUTC: time.Now().UTC().Format(time.RFC3339),
 	}
 	for _, nf := range nsX4 {
 		n, f := nf[0], nf[1]
-		bundle, _, _, _, err := m1.ComposeBundleTimed(n, f, bigNew(0x1234567), bigNew(0x89abcde),
+		bundle, _, _, _, err := m1.ComposeBundleTimed(n, f, big.NewInt(0x1234567), big.NewInt(0x89abcde),
 			newHashSeed("fig5-bottom"), m1.BottomBundleOpts{})
 		must(err)
-		cfg := m1.ReceiverConfig{ReceiverX: bigNew(0xE2E0), Authorized: true, MakeSyntheticPoP: true}
+		cfg := m1.ReceiverConfig{ReceiverX: big.NewInt(0xE2E0), Authorized: true, MakeSyntheticPoP: true}
 		tk, err := m1.NewTaskFromCommittedOutput(bundle, cfg, newHashSeed("fig5-rcv"))
 		must(err)
 		ds := map[int]*m1.Delivery{}
@@ -77,5 +82,43 @@ func RunX4(outDir string) {
 			})
 		}
 	}
-	writeJSON(filepath.Join(outDir, "fig5_delivery_volume.json"), res)
+	b, err := json.MarshalIndent(res, "", "  ")
+	must(err)
+	must(os.WriteFile(filepath.Join(outDir, "fig5_delivery_volume.json"), append(b, '\n'), 0600))
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func newHashSeed(seed string) *seedReaderGo { return &seedReaderGo{seed: []byte(seed)} }
+
+type seedReaderGo struct {
+	seed  []byte
+	block uint64
+	buf   []byte
+	off   int
+}
+
+func (r *seedReaderGo) Read(p []byte) (int, error) {
+	n := 0
+	for n < len(p) {
+		if r.off >= len(r.buf) {
+			h := sha256.New()
+			h.Write(r.seed)
+			var idx [8]byte
+			for i := 0; i < 8; i++ {
+				idx[i] = byte(r.block >> (8 * (7 - i)))
+			}
+			h.Write(idx[:])
+			r.buf = h.Sum(r.buf[:0])
+			r.off = 0
+			r.block++
+		}
+		c := copy(p[n:], r.buf[r.off:])
+		r.off += c
+		n += c
+	}
+	return n, nil
 }

@@ -3,7 +3,8 @@ package m1
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"fmt"
+
+	"encoding/hex"
 	"io"
 	"math/big"
 
@@ -51,9 +52,9 @@ func VerifyBundleInvariant(b *CommittedOutputBundle) int {
 }
 
 type ReceiverConfig struct {
-	ReceiverX    *big.Int
-	ReceiverPK   *secp256k1.G1Affine
-	Authorized   bool
+	ReceiverX        *big.Int
+	ReceiverPK       *secp256k1.G1Affine
+	Authorized       bool
 	MakeSyntheticPoP bool
 }
 
@@ -115,7 +116,12 @@ func NewTaskFromCommittedOutput(b *CommittedOutputBundle, cfg ReceiverConfig, rn
 	}
 
 	_ = openByIndex
-	t := &Task{N: b.N, F: b.F, L: b.L, Seed: anchoredSeed(b), TaskVer: 1}
+	// This adapter alone is an offline fixture. Registered executions replace this reference before signing.
+	var ref [6]byte
+	if _, err := io.ReadFull(rng, ref[:]); err != nil {
+		return nil, err
+	}
+	t := &Task{N: b.N, F: b.F, L: b.L, Seed: hex.EncodeToString(ref[:]), TaskVer: 1}
 	t.Xi = make([]*big.Int, b.N)
 	copy(t.Xi, b.Xi)
 
@@ -177,11 +183,6 @@ func NewTaskFromCommittedOutput(b *CommittedOutputBundle, cfg ReceiverConfig, rn
 		}
 	}
 	return t, nil
-}
-
-func anchoredSeed(b *CommittedOutputBundle) string {
-	h := host.HashState([]byte("bundle-anchor"), b.Aout)
-	return fmt.Sprintf("%x", h[:6])
 }
 
 func mulQ(a, b *big.Int) *big.Int { return new(big.Int).Mod(new(big.Int).Mul(a, b), params.Q) }

@@ -24,11 +24,24 @@ type Reply struct {
 }
 
 type C5Backend interface {
+	NextC5() (string, error)
+	EnrollC5(string) (*Reply, error)
+	ReadC5(string, string) ([]byte, error)
 	RegisterC5Task(ctx context.Context, rec *model.PublicTaskRecord) (*Reply, error)
 	FinalizeC5State(ctx context.Context, taskID string, cert *model.CertificateRecord) (*Reply, error)
 	VerifyC5Delivery(ctx context.Context, taskID, payloadHex string) (*Reply, error)
 	QueryC5FinalizedState(ctx context.Context, taskID string) (*Reply, error)
 	QueryC5AcceptedDeliveries(ctx context.Context, taskID string) (*Reply, error)
+	QueryC5AcceptedDelivery(ctx context.Context, taskID string, index1Based int) (*Reply, error)
+	TimingOf(reply *Reply) Timing
+	Kind() string // "fabric" | "in-process-stub"
+}
+
+type GaiECBackend interface {
+	RegisterGaiECTask(ctx context.Context, rec *model.GaiECTaskRecord) (*Reply, error)
+	VerifyGaiECDelivery(ctx context.Context, taskID, submissionJSON string) (*Reply, error)
+	QueryGaiECAcceptedDeliveries(ctx context.Context, taskID string) (*Reply, error)
+	QueryGaiECAcceptedDelivery(ctx context.Context, taskID string, serverIndex1Based int) (*Reply, error)
 	TimingOf(reply *Reply) Timing
 	Kind() string // "fabric" | "in-process-stub"
 }

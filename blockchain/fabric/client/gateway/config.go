@@ -32,7 +32,7 @@ func DefaultConfig() Config {
 		TLSCertPath:  "fabric-samples/test-network/organizations/peerOrganizations/org1.example.com/peers/peer0.org1.example.com/tls/ca.crt",
 		PeerEndpoint: "localhost:7051",
 		PeerHostname: "peer0.org1.example.com",
-		Channel:      "mychannel",
+		Channel:      "c5paperexperiment",
 		Chaincode:    "c5bc",
 
 		EvaluateTimeout:     time.Minute,

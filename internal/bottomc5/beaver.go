@@ -1,6 +1,5 @@
 package bottomc5
 
-
 import (
 	"crypto/rand"
 	"io"
@@ -23,7 +22,7 @@ type StageTimings struct {
 func (s StageTimings) OnlineMulNS() int64 { return s.DiffShareNS + s.OutputCombineNS }
 
 type DiffShare struct {
-	Index int      // 0-based
+	Index int // 0-based
 	D     *big.Int
 	Delta *big.Int
 	E     *big.Int
@@ -41,8 +40,11 @@ type Dealer struct {
 	WireB *Wire
 	WireC *Wire
 	WireZ *Wire
-	DiffTries []DiffShare
-	Accepted  []DiffShare
+	// Observe the actual messages before interpolation and the actual open values.
+	BeforeOpen   func(*Dealer) error
+	OpenD, OpenE *big.Int
+	DiffTries    []DiffShare
+	Accepted     []DiffShare
 
 	FaithfulDeprecated bool
 
@@ -168,11 +170,15 @@ func (d *Dealer) runBeaver() (*CommittedOutputBundle, *Trace) {
 			d.DiffTries[i] = d.DiffShareOf(i)
 		}
 	}
+	if d.BeforeOpen != nil && d.BeforeOpen(d) != nil {
+		return nil, nil
+	}
 	valid := d.gatherValid()
 	if len(valid) < p.Threshold() {
 		return nil, nil
 	}
 	dVal, eVal := reconstructD(valid, func(v []DiffShare) []DiffShare { return firstK(v, p.Threshold()) })
+	d.OpenD, d.OpenE = new(big.Int).Set(dVal), new(big.Int).Set(eVal)
 	d.Timings.DiffShareNS = time.Since(tDiff).Nanoseconds()
 
 	tOC := time.Now()
@@ -209,10 +215,10 @@ func (d *Dealer) buildBundle(f int) (*CommittedOutputBundle, *Trace) {
 	defer func() { d.Timings.BundleNS = time.Since(tB).Nanoseconds() }()
 	xi := d.Xi()
 	out := &CommittedOutputBundle{
-		N:      d.P.N, F: d.P.F, L: 1,
-		Xi:     xi,
-		Aout:   [][]*secp256k1.G1Affine{d.WireZ.Commit},
-		ZCoeff: [][]*big.Int{append([]*big.Int(nil), d.WireZ.ValCoeff...)},
+		N: d.P.N, F: d.P.F, L: 1,
+		Xi:       xi,
+		Aout:     [][]*secp256k1.G1Affine{d.WireZ.Commit},
+		ZCoeff:   [][]*big.Int{append([]*big.Int(nil), d.WireZ.ValCoeff...)},
 		RhoCoeff: [][]*big.Int{append([]*big.Int(nil), d.WireZ.BlindCoeff...)},
 	}
 	out.Output = []*big.Int{modQ(d.WireZ.Value())}

@@ -1,5 +1,7 @@
+//go:build windows
+
 // Command fig4 measures the local receiver-recovery time across output dimensions
-// (Fig. 4): (n,f) in {(3,1),(5,2),(9,4)}, L in {1,2,...,64}, exactly t=f+1 valid
+// (Fig. 5): (n,f) in {(3,1),(5,2),(9,4)}, L in {1,2,...,64}, exactly t=f+1 valid
 // deliveries supplied, QPC timing, warmup discarded.
 package main
 

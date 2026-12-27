@@ -1,5 +1,5 @@
 // Command fig5 derives the authenticated recovery-delivery volume as a function
-// of the output dimension L (Fig. 5).
+// of the output dimension L (Fig. 6).
 package main
 
 import (

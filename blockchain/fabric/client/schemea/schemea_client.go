@@ -63,6 +63,26 @@ func (f *FabricSchemeA) QuerySchemeAAcceptedOutputs(_ context.Context, taskID st
 	return rep, err
 }
 
+func (f *FabricSchemeA) QuerySchemeAAcceptedOutput(taskID string, index int) (*model.AcceptedSchemeAOutput, error) {
+	raw, err := f.QuerySchemeAAcceptedOutputRaw(taskID, index)
+	if err != nil {
+		return nil, err
+	}
+	var rec model.AcceptedSchemeAOutput
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+func (f *FabricSchemeA) QuerySchemeAAcceptedOutputRaw(taskID string, index int) ([]byte, error) {
+	raw, _, err := f.gw.EvaluatePhased("SchemeAContract:QuerySchemeAAcceptedOutput", taskID, fmt.Sprint(index))
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
 func (f *FabricSchemeA) PayloadSizeReport(sub *model.SchemeAOutputSubmission, elemWidth int) (int, error) {
 	b, err := model.CanonicalSchemeAOutputBytes(sub, elemWidth)
 	if err != nil {

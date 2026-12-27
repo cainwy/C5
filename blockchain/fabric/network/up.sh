@@ -1,118 +1,43 @@
 #!/usr/bin/env bash
-# Bring up the Fabric test-network, create the channel and deploy the C5
-# chaincode as a chaincode-as-a-service (CCAAS) container.
-#
-# Prerequisites: Docker with the compose plugin, and fabric-samples with bin/ and
-# config/ already installed (see bootstrap.sh).
-#
-# Topology: minimal non-CouchDB (LevelDB) network,
-#   ./network.sh up createChannel -c <channel>
-# CouchDB adds one container per organization and therefore noise unrelated to
-# the measured endorsement/ordering/commit path.
-#
-# Two deployment paths are supported; path 1 is the default.
-#   1) Self-managed: build the chaincode image, then let fabric/ccaas/deploy.sh
-#      package/install/approve/commit and start the chaincode server.
-#   2) --via-network-script: hand the package to ./network.sh deployCCAAS.
+# Run from a checkout with a fresh, dedicated Fabric test-network.
 set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BLOCKCHAIN_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-REPO_ROOT="$(cd "${BLOCKCHAIN_DIR}/.." && pwd)"
-
-# shellcheck source=/dev/null
-source "${SCRIPT_DIR}/version-lock.env"
-
-FABRIC_SAMPLES_DIR="${FABRIC_SAMPLES_DIR:-${BLOCKCHAIN_DIR}/third_party/fabric-samples}"
-NETWORK_DIR="${NETWORK_DIR:-${FABRIC_SAMPLES_DIR}/test-network}"
-CCAAS_DIR="${BLOCKCHAIN_DIR}/fabric/ccaas"
-
-CC_NAME="${CC_NAME:-c5bc}"
-CHANNEL="${CHANNEL:-$CHANNEL_NAME}"
-CC_IMAGE="${CC_IMAGE:-c5bc-ccaas:${FABRIC_VERSION}}"
-CC_VERSION="${CC_VERSION:-1.0}"
-CC_SEQUENCE="${CC_SEQUENCE:-1}"
-DOCKER_NETWORK="${DOCKER_NETWORK:-}"
-
-VIA_NETWORK_SCRIPT=0
-SKIP_BUILD=0
-FULL_CONTEXT=0
-for arg in "$@"; do
-  case "$arg" in
-    --via-network-script) VIA_NETWORK_SCRIPT=1 ;;
-    --skip-build)         SKIP_BUILD=1 ;;
-    --full-context)       FULL_CONTEXT=1 ;;
-    -h|--help)            sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
-    *) echo "unknown argument: $arg" >&2; exit 2 ;;
-  esac
+cd "$(dirname "$0")/../.."
+source fabric/network/version-lock.env
+export FABRIC_SAMPLES_DIR="$PWD/third_party/fabric-samples"
+export PATH="$FABRIC_SAMPLES_DIR/bin:$PATH"
+export FABRIC_CFG_PATH="$FABRIC_SAMPLES_DIR/config"
+export GOTOOLCHAIN=local
+export CC_IMAGE="c5bc-ccaas:$FABRIC_VERSION" CHANNEL="c5lab$(date -u +%y%m%d%H%M%S)" CC_NAME=c5bc
+export NETWORK_DIR="$FABRIC_SAMPLES_DIR/test-network"
+export CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+art=artifacts/c5_l1_507
+for cmd in peer jq openssl docker go sha256sum; do command -v "$cmd" >/dev/null; done
+[[ -x "$NETWORK_DIR/network.sh" && -s "$art/vk.bin" && -s "$art/manifest.json" ]]
+peer version | grep -F "Version: $FABRIC_VERSION"
+[[ "$(go env GOVERSION)" == "go$GO_VERSION" ]]
+vk=$(sha256sum "$art/vk.bin" | cut -d' ' -f1)
+jq -e --arg vk "$vk" '.sha256_vk == $vk and .L == 1 and .maskctx_len == 507 and .constraints == 891908' "$art/manifest.json" >/dev/null
+if docker network inspect "$DOCKER_NETWORK" >/dev/null 2>&1 || docker container inspect c5bc-ccaas >/dev/null 2>&1; then
+  echo "Use a fresh test-network. An existing network or chaincode container was found." >&2
+  exit 1
+fi
+mkdir -p ../bin
+pin="-X c5full/blockchain/fabric/chaincode/verify.VK=$vk -X c5full/internal/c5/m1.ExecutionDomain=$CHANNEL"
+for cmd in onchain b7fix; do
+  go build -mod=readonly -trimpath -ldflags "$pin" -o "../bin/$cmd" "./experiments/cmd/$cmd"
 done
+# Only public verification material and the chaincode enter the image.
+ctx=$(mktemp -d)
+trap 'rm -f -- "$ctx/cc" "$ctx/vk.bin" "$ctx/manifest.json"; rmdir -- "$ctx"' EXIT
+go build -mod=readonly -trimpath -ldflags "$pin" -o "$ctx/cc" ./fabric/chaincode/cmd/cc
+cp "$art/vk.bin" "$art/manifest.json" "$ctx/"
+docker build -f fabric/ccaas/Dockerfile -t "$CC_IMAGE" "$ctx"
+(cd "$NETWORK_DIR" && ./network.sh up createChannel -c "$CHANNEL" -i "$FABRIC_VERSION")
+certs=("$NETWORK_DIR"/organizations/peerOrganizations/org1.example.com/users/User1@org1.example.com/msp/signcerts/*.pem)
+[[ ${#certs[@]} == 1 && -s "${certs[0]}" ]]
+C5_REGISTRAR_SHA256=$(openssl x509 -in "${certs[0]}" -outform DER | sha256sum | cut -d' ' -f1)
+export C5_REGISTRAR_SHA256
+bash fabric/ccaas/deploy.sh
 
-log()  { printf '[up] %s\n' "$*"; }
-fail() { printf '[up][FAIL] %s\n' "$*" >&2; exit 1; }
-
-command -v docker >/dev/null 2>&1 || fail "docker not found"
-[[ -d "$NETWORK_DIR" ]] || fail "test-network not found: $NETWORK_DIR (run bootstrap.sh first)"
-[[ -x "${FABRIC_SAMPLES_DIR}/bin/peer" ]] ||
-  fail "peer CLI not found: ${FABRIC_SAMPLES_DIR}/bin/peer (run bootstrap.sh)"
-[[ -f "${FABRIC_SAMPLES_DIR}/config/core.yaml" ]] ||
-  fail "config/core.yaml not found: ${FABRIC_SAMPLES_DIR}/config (run bootstrap.sh)"
-[[ -f "${BLOCKCHAIN_DIR}/artifacts/c5_l1_507/vk.bin" ]] ||
-  fail "vk.bin missing under blockchain/artifacts/c5_l1_507 (run run/setupgen.ps1)"
-[[ -f "${BLOCKCHAIN_DIR}/artifacts/c5_l1_507/manifest.json" ]] ||
-  fail "manifest.json missing under blockchain/artifacts/c5_l1_507"
-[[ -f "$CCAAS_DIR/Dockerfile" ]] || fail "ccaas Dockerfile not found: $CCAAS_DIR/Dockerfile"
-
-log "fabric=${FABRIC_VERSION} ca=${FABRIC_CA_VERSION} caliper=${CALIPER_VERSION} go=${GO_VERSION}"
-
-log "== network.sh up createChannel =="
-( cd "$NETWORK_DIR" && ./network.sh up createChannel -c "$CHANNEL" )
-
-if [[ -z "$DOCKER_NETWORK" ]]; then
-  DOCKER_NETWORK="$(docker network ls --format '{{.Name}}' | grep -m1 '^fabric_test$' || true)"
-  [[ -n "$DOCKER_NETWORK" ]] || DOCKER_NETWORK="$(docker network ls --format '{{.Name}}' | grep -m1 '_test$' || true)"
-  [[ -n "$DOCKER_NETWORK" ]] || DOCKER_NETWORK="$DOCKER_NETWORK_DEFAULT"
-fi
-log "docker network = $DOCKER_NETWORK"
-
-if [[ "$SKIP_BUILD" == "1" ]]; then
-  log "skip image build (--skip-build); reuse $CC_IMAGE"
-else
-  log "== docker build $CC_IMAGE =="
-  # The default build context is the minimal tree assembled by
-  # scripts/prepare_buildctx.sh: go.mod/go.sum, internal/**, the bridge and
-  # chaincode packages, and artifacts/{vk.bin,manifest.json}. Using the repository
-  # root would upload pk.bin (571MB), ccs.bin (53.9MB) and third_party, and risks
-  # baking the proving key into the image.
-  if [[ "$FULL_CONTEXT" == "1" ]]; then
-    CTX="$REPO_ROOT"
-    log "WARN: using the full repository root as build context (debug only)"
-  elif [[ -n "${BUILD_CONTEXT:-}" ]]; then
-    CTX="$BUILD_CONTEXT"
-    log "using provided BUILD_CONTEXT=$CTX"
-  else
-    bash "${BLOCKCHAIN_DIR}/scripts/prepare_buildctx.sh"
-    CTX="${BLOCKCHAIN_DIR}/third_party/buildctx"
-  fi
-  log "docker build -f $CCAAS_DIR/Dockerfile -t $CC_IMAGE $CTX"
-  docker build -f "$CCAAS_DIR/Dockerfile" -t "$CC_IMAGE" "$CTX"
-fi
-
-CC_CONTAINER_NAME="${CC_NAME}-ccaas"
-export DOCKER_NETWORK CC_NAME CHANNEL CC_VERSION CC_SEQUENCE CC_IMAGE CC_CONTAINER_NAME
-
-if [[ "$VIA_NETWORK_SCRIPT" == "1" ]]; then
-  log "== deploy.sh --prepare-only =="
-  bash "$CCAAS_DIR/deploy.sh" --prepare-only
-  log "== network.sh deployCCAAS =="
-  ( cd "$NETWORK_DIR" && ./network.sh deployCCAAS -ccn "$CC_NAME" -ccp "$CCAAS_DIR" -c "$CHANNEL" )
-else
-  # deploy.sh reads every tunable from the environment; the exported variables
-  # above are the complete interface.
-  log "== deploy.sh (self-managed CCAAS) =="
-  bash "$CCAAS_DIR/deploy.sh"
-fi
-
-log "== next =="
-log "healthcheck : bash ${SCRIPT_DIR}/healthcheck.sh"
-log "caliper     : cd ${BLOCKCHAIN_DIR}/caliper && npm ci && npx caliper launch manager --caliper-workspace . --caliper-benchconfig benchmarks/benchmark-verifyC5.yaml --caliper-networkconfig networks/network-local.yaml"
-log "teardown    : bash ${SCRIPT_DIR}/down.sh"
+sed "s/channelName: $CHANNEL_NAME/channelName: $CHANNEL/" caliper/networks/network-local.yaml >caliper/networks/network-run.yaml
+echo "Channel $CHANNEL | VK $vk"

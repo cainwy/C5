@@ -15,6 +15,10 @@ import (
 )
 
 type Client struct {
+	// Optional measurement hooks. Guard runs outside the timed interval.
+	Guard    func(string)
+	Stamp    func(time.Time, time.Time)
+	Observe  func(string, []string, []byte, *TxResult, int64)
 	cfg      Config
 	conn     *grpc.ClientConn
 	gw       *client.Gateway
@@ -92,7 +96,13 @@ func (c *Client) Close() {
 func (c *Client) Contract() *client.Contract { return c.contract }
 
 func (c *Client) SubmitPhased(ctx context.Context, fn string, args ...string) (*TxResult, error) {
+	if c.Guard != nil {
+		c.Guard(fn)
+	}
 	res := &TxResult{Function: fn}
+	if c.Observe != nil {
+		defer func() { c.Observe(fn, args, res.Payload, res, res.Timing.TotalNS) }()
+	}
 	t0 := time.Now()
 
 	tBuild := time.Now()
@@ -119,11 +129,15 @@ func (c *Client) SubmitPhased(ctx context.Context, fn string, args ...string) (*
 
 	tCommit := time.Now()
 	status, err := commit.Status()
+	end := time.Now()
 	if err != nil {
 		return nil, fmt.Errorf("gateway: commit status: %w", err)
 	}
 	res.Timing.CommitStatusWaitNS = time.Since(tCommit).Nanoseconds()
-	res.Timing.TotalNS = time.Since(t0).Nanoseconds()
+	res.Timing.TotalNS = end.Sub(t0).Nanoseconds()
+	if c.Stamp != nil {
+		c.Stamp(t0, end)
+	}
 
 	if !status.Successful {
 		res.Status = fmt.Sprintf("INVALID(code=%d)", status.Code)
@@ -131,16 +145,26 @@ func (c *Client) SubmitPhased(ctx context.Context, fn string, args ...string) (*
 	}
 	res.Status = "VALID"
 	res.BlockNumber = status.BlockNumber
-	b, err := commit.Bytes()
-	if err != nil {
-		return res, fmt.Errorf("gateway: commit bytes: %w", err)
-	}
-	res.Payload = b
+	// Result returns the chaincode response payload from the endorsed proposal.
+	// Commit.Bytes() returns a serialized gateway request protobuf, not the
+	// transaction result, so callers that decode verdict JSON need Result().
+	res.Payload = tx.Result()
 	return res, nil
 }
 
 func (c *Client) EvaluatePhased(fn string, args ...string) ([]byte, int64, error) {
+	if c.Guard != nil {
+		c.Guard(fn)
+	}
 	t0 := time.Now()
 	b, err := c.contract.EvaluateTransaction(fn, args...)
-	return b, time.Since(t0).Nanoseconds(), err
+	end := time.Now()
+	ns := end.Sub(t0).Nanoseconds()
+	if c.Stamp != nil {
+		c.Stamp(t0, end)
+	}
+	if c.Observe != nil {
+		c.Observe(fn, args, b, nil, ns)
+	}
+	return b, ns, err
 }

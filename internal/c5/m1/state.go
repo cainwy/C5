@@ -7,6 +7,7 @@ package m1
 // authoritative finality (Finalized) as separate logical responsibilities, even
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"io"
@@ -17,6 +18,37 @@ import (
 	"c5full/internal/c5/host"
 	"c5full/internal/c5/params"
 )
+
+// Set once at build time for each isolated channel. Never reuse across deployments.
+var ExecutionDomain = "c5paperexperiment"
+
+func (t *Task) CanonicalContext() []byte { return t.buildTaskCtx() }
+func (t *Task) validState() bool {
+	if t == nil || t.N < 1 || t.F < 0 || t.F > (t.N-1)/2 || t.L < 1 || len(t.Xi) != t.N || len(t.ServerPub) != t.N || len(t.Aout) != t.L || t.ReceiverPK == nil || t.ReceiverPK.IsInfinity() || !t.ReceiverPK.IsOnCurve() {
+		return false
+	}
+	keys := map[string]bool{}
+	for i, k := range t.ServerPub {
+		if len(k) != 32 || keys[string(k)] || t.Xi[i] == nil || t.Xi[i].Cmp(big.NewInt(int64(i+1))) != 0 {
+			return false
+		}
+		keys[string(k)] = true
+	}
+	for _, row := range t.Aout {
+		if len(row) != t.F+1 {
+			return false
+		}
+		for _, p := range row {
+			if p == nil || !p.IsOnCurve() {
+				return false
+			}
+		}
+	}
+	if t.parent != nil {
+		return t.scalarBinding()
+	}
+	return bytes.Equal(t.buildTaskCtx(), t.TaskCtx) && bytes.Equal(t.Alpha, t.buildAlpha())
+}
 
 // ---- canonical context encoding (reuse AP2 C5E1 via host, no second encoding) --
 
@@ -64,22 +96,26 @@ func (r *FinalityRecord) FinalizedID() string { return r.finalized }
 type Task struct {
 	N, F, L int
 	Seed    string
+	// Registered executions require independent signed views. Synthetic fixtures retain version 1.
+	Views      []OutputView
+	parent     *Task
+	coordinate int
 
 	Xi []*big.Int // evaluation points xi_i = i (distinct, nonzero), i=1..n
 
 	ReceiverX  *big.Int
 	ReceiverPK *secp256k1.G1Affine
 
-	ReceiverAuthorized bool  // AU1 task authorization policy
-	ReceiverPoP        *PoP  // Schnorr proof of possession (verified at registration)
-	BottomAborted      bool  // BM5 bottom-MPC abort flag (no candidate if true)
+	ReceiverAuthorized bool // AU1 task authorization policy
+	ReceiverPoP        *PoP // Schnorr proof of possession (verified at registration)
+	BottomAborted      bool // BM5 bottom-MPC abort flag (no candidate if true)
 
-	Outputs []*OutputPoly              // L output polynomials (value + blinding)
-	Aout    [][]*secp256k1.G1Affine    // L x (f+1) coefficient commitments
+	Outputs []*OutputPoly           // L output polynomials (value + blinding)
+	Aout    [][]*secp256k1.G1Affine // L x (f+1) coefficient commitments
 
-	TaskCtx  []byte // canonical task context (C5E1)
-	Alpha    []byte // state id = H(DST || TaskCtx || Aout) via host.HashState
-	TaskVer  int    // integer task version (matches AP2 u32 encoding)
+	TaskCtx []byte // canonical task context (C5E1)
+	Alpha   []byte // state id = H(DST || TaskCtx || Aout) via host.HashState
+	TaskVer int    // integer task version (matches AP2 u32 encoding)
 
 	ServerPriv []ed25519.PrivateKey
 	ServerPub  []ed25519.PublicKey
@@ -151,9 +187,13 @@ func (e *m1Error) Error() string { return "m1: " + e.msg }
 
 // the AP2 C5E1 encoding (byte-identical to host.SynthInstance).
 func (t *Task) buildTaskCtx() []byte {
+	domain := "post-mpc-delivery"
+	if t.TaskVer == 2 {
+		domain = ExecutionDomain
+	}
 	pk := host.EncodePoint(t.ReceiverPK, false)
 	return host.EncodeC5E1([][2]string{
-		{"pid", "C5"}, {"ver", "\x00\x01"}, {"domainId", "post-mpc-delivery"},
+		{"pid", "C5"}, {"ver", "\x00\x01"}, {"domainId", domain},
 		{"tau", t.Seed}, {"taskVersion", string(host.U32Bytes(t.TaskVer))}, {"serverSetId", "srvset"},
 		{"receiverId", "rcvr"}, {"PK_R", string(pk)},
 		{"n", string(host.U32Bytes(t.N))}, {"f", string(host.U32Bytes(t.F))}, {"L", string(host.U32Bytes(t.L))},
@@ -207,6 +247,12 @@ func (t *Task) OutputValues() []*big.Int {
 // after locally checking its openings (AP1 alg C). Returns nil if a local
 // opening mismatches.
 func (t *Task) Endorse(i int) []byte {
+	if t.TaskVer == 2 || t.Views != nil {
+		if !t.validState() || i < 0 || i >= t.N || len(t.Views) != t.N || !t.Views[i].Matches(t, i) {
+			return nil
+		}
+		return signTranscript(t.ServerPriv[i], params.DSTOutEndorse, t.TaskCtx, t.Alpha)
+	}
 	for j := 0; j < t.L; j++ {
 		z, rho := t.ShareAt(i, j)
 		if !host.PointEqual(t.ExpectedCommitment(i, j), host.Pedersen(z, rho)) {
@@ -225,9 +271,9 @@ func (t *Task) EndorseAll() {
 
 // VerifyCert checks certificate validity: at least n-f distinct servers with
 // valid endorsement signatures over (tau, alpha). It does NOT check finality.
-// Malformed inputs (nil slices, length mismatch, out-of-range / duplicate
+// A final certificate is not a pool of candidate endorsements.
 func (t *Task) VerifyCert(certIndices []int, certSigs [][]byte) Result {
-	if certIndices == nil || certSigs == nil {
+	if !t.validState() || len(certIndices) < t.N-t.F || len(certIndices) > t.N {
 		return Reject(RejectInvalidCert)
 	}
 	if len(certIndices) != len(certSigs) {
@@ -237,11 +283,13 @@ func (t *Task) VerifyCert(certIndices []int, certSigs [][]byte) Result {
 	valid := 0
 	for idx, i := range certIndices {
 		if i < 0 || i >= t.N || seen[i] {
-			continue // duplicate / out of range excluded (AP1 alg D)
+			return Reject(RejectInvalidCert)
 		}
 		seen[i] = true
 		if verifyTranscript(t.ServerPub[i], params.DSTOutEndorse, certSigs[idx], t.TaskCtx, t.Alpha) {
 			valid++
+		} else {
+			return Reject(RejectInvalidCert)
 		}
 	}
 	if valid < t.N-t.F {

@@ -1,4 +1,5 @@
-//	blockchain/artifacts/c5_l1_507/{ccs.bin,pk.bin,vk.bin,manifest.json}
+// blockchain/artifacts/c5_l1_507/{ccs.bin,pk.bin,vk.bin,manifest.json}
+//
 //	go run ./experiments/cmd/setupgen \
 //	    -out  ./artifacts/c5_l1_507 \
 //	    -maskctx-len 507 -L 1
@@ -54,7 +55,10 @@ func main() {
 	maskLen := flag.Int("maskctx-len", 507, "mask context length in bytes")
 	flag.Parse()
 
-	if err := os.MkdirAll(*out, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(*out), 0o700); err != nil {
+		fail(err)
+	}
+	if err := os.Mkdir(*out, 0o700); err != nil {
 		fail(err)
 	}
 	m := manifest{
@@ -141,7 +145,7 @@ func main() {
 }
 
 func writeArtifact(path string, b []byte) error {
-	return os.WriteFile(path, b, 0o644)
+	return os.WriteFile(path, b, 0o600)
 }
 
 func sha256Hex(b []byte) string {

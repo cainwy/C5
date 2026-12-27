@@ -68,25 +68,25 @@ const (
 // ---------------------------------------------------------------------------
 
 type PublicTaskRecord struct {
-	Schema     string `json:"schema"`
-	TaskID     string `json:"task_id"`
-	TaskVer    int    `json:"task_version"`
-	N          int    `json:"n"`
-	F          int    `json:"f"`
-	L          int    `json:"l"`
-	Tau        string `json:"tau"`
-	TaskCtxHex string `json:"task_ctx_hex"`
-	AlphaHex   string `json:"alpha_hex"`
-	ReceiverPK string `json:"receiver_pk_hex"`
-	XiDec      []string `json:"xi_dec"`
-	AoutHex    [][]string `json:"aout_hex"`      // L x (f+1) compressed points
-	ServerPub  []string `json:"server_pub_hex"`  // n x 32B Ed25519 public keys
-	ParamSetID string `json:"param_set_id"`
-	ProfileID  string `json:"delivery_profile_id"`
-	VKID       string `json:"vk_id"`
-	VKHash     string `json:"vk_hash"`
-	MaskCtxLen int    `json:"maskctx_len"`
-	Constraints int   `json:"constraints"`
+	Schema      string     `json:"schema"`
+	TaskID      string     `json:"task_id"`
+	TaskVer     int        `json:"task_version"`
+	N           int        `json:"n"`
+	F           int        `json:"f"`
+	L           int        `json:"l"`
+	Tau         string     `json:"tau"`
+	TaskCtxHex  string     `json:"task_ctx_hex"`
+	AlphaHex    string     `json:"alpha_hex"`
+	ReceiverPK  string     `json:"receiver_pk_hex"`
+	XiDec       []string   `json:"xi_dec"`
+	AoutHex     [][]string `json:"aout_hex"`       // L x (f+1) compressed points
+	ServerPub   []string   `json:"server_pub_hex"` // n x 32B Ed25519 public keys
+	ParamSetID  string     `json:"param_set_id"`
+	ProfileID   string     `json:"delivery_profile_id"`
+	VKID        string     `json:"vk_id"`
+	VKHash      string     `json:"vk_hash"`
+	MaskCtxLen  int        `json:"maskctx_len"`
+	Constraints int        `json:"constraints"`
 }
 
 func (r *PublicTaskRecord) Validate() error {
@@ -133,9 +133,14 @@ func (r *PublicTaskRecord) Validate() error {
 	if len(r.ServerPub) != r.N {
 		return Reject(CodeShapeMismatch, "server_pub length != n")
 	}
+	keys := map[string]bool{}
 	for _, pk := range r.ServerPub {
+		if keys[pk] {
+			return Reject(CodeMalformedRecord, "duplicate server key")
+		}
+		keys[pk] = true
 		b, err := hex.DecodeString(pk)
-		if err != nil || len(b) != 32 {
+		if err != nil || len(b) != 32 || hex.EncodeToString(b) != pk {
 			return Reject(CodeMalformedRecord, "bad ed25519 public key")
 		}
 	}
@@ -178,22 +183,27 @@ func (r *PublicTaskRecord) AoutBytes() ([][][]byte, error) {
 // ---------------------------------------------------------------------------
 
 type CertificateRecord struct {
-	Schema  string   `json:"schema"`
-	TaskID  string   `json:"task_id"`
-	AlphaHex string  `json:"alpha_hex"`
-	Indices []int    `json:"indices"`
-	SigsHex []string `json:"sigs_hex"`
-	CertHash string  `json:"cert_hash"`
+	Schema   string   `json:"schema"`
+	TaskID   string   `json:"task_id"`
+	AlphaHex string   `json:"alpha_hex"`
+	Indices  []int    `json:"indices"`
+	SigsHex  []string `json:"sigs_hex"`
+	CertHash string   `json:"cert_hash"`
 }
 
 func (c *CertificateRecord) ValidateCertShape(n int) error {
 	if c == nil {
 		return Reject(CodeInvalidCert, "nil certificate")
 	}
-	if len(c.Indices) == 0 || len(c.Indices) != len(c.SigsHex) {
+	if len(c.Indices) > n || len(c.Indices) == 0 || len(c.Indices) != len(c.SigsHex) {
 		return Reject(CodeInvalidCert, "indices/sigs length mismatch")
 	}
+	seen := map[int]bool{}
 	for i, idx := range c.Indices {
+		if seen[idx] {
+			return Reject(CodeInvalidCert, "duplicate signer")
+		}
+		seen[idx] = true
 		if idx < 0 || idx >= n {
 			return Reject(CodeInvalidCert, "index out of range")
 		}
@@ -239,18 +249,18 @@ type AcceptedDeliveryRecord struct {
 // ---------------------------------------------------------------------------
 
 type SchemeATaskRecord struct {
-	Schema      string `json:"schema"`
-	TaskID      string `json:"task_id"`
-	ProfileID   string `json:"profile_id"`   // P-SA-128 / P-SA-112 / P-SA-256-DIAG
-	PrimeBits   int    `json:"prime_bits"`
-	PHex        string `json:"p_hex"`
-	GHex        string `json:"g_hex"`
-	HHex        string `json:"h_hex"`
-	K           int    `json:"k"`
-	ChunkBits   int    `json:"chunk_bits"`
-	W           int    `json:"w"`
-	GroupCheck  string `json:"group_membership_check"`
-	Servers     int    `json:"servers"`
+	Schema                 string   `json:"schema"`
+	TaskID                 string   `json:"task_id"`
+	ProfileID              string   `json:"profile_id"` // P-SA-128 / P-SA-112 / P-SA-256-DIAG
+	PrimeBits              int      `json:"prime_bits"`
+	PHex                   string   `json:"p_hex"`
+	GHex                   string   `json:"g_hex"`
+	HHex                   string   `json:"h_hex"`
+	K                      int      `json:"k"`
+	ChunkBits              int      `json:"chunk_bits"`
+	W                      int      `json:"w"`
+	GroupCheck             string   `json:"group_membership_check"`
+	Servers                int      `json:"servers"`
 	ExpectedCommitmentsHex []string `json:"expected_commitments_hex"`
 	PublishedByServers     bool     `json:"published_by_servers"`
 }
@@ -322,19 +332,20 @@ type SchemeAOutputSubmission struct {
 }
 
 type AcceptedSchemeAOutput struct {
-	Schema      string `json:"schema"`
-	TaskID      string `json:"task_id"`
-	ServerIndex int    `json:"server_index"`
-	DigestHex   string `json:"digest_hex"`
-	CtsBytes    int    `json:"cts_bytes"`
-	ZKPoCBytes  int    `json:"zkpoc_bytes"`
-	GroupCheck  string `json:"group_membership_check"`
+	Submission  *SchemeAOutputSubmission `json:"submission,omitempty"`
+	Schema      string                   `json:"schema"`
+	TaskID      string                   `json:"task_id"`
+	ServerIndex int                      `json:"server_index"`
+	DigestHex   string                   `json:"digest_hex"`
+	CtsBytes    int                      `json:"cts_bytes"`
+	ZKPoCBytes  int                      `json:"zkpoc_bytes"`
+	GroupCheck  string                   `json:"group_membership_check"`
 }
 
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
-//	u32 index | 33B R | u32 L | L*(32B C) | u32 |sig| sig | u32 |proof| proof
+// u32 index | 33B R | u32 L | L*(32B C) | u32 |sig| sig | u32 |proof| proof
 func CanonicalDeliveryBytes(index int, rHex string, cHex []string, sigHex, proofHex string) ([]byte, error) {
 	r, err := DecodePointHex(rHex)
 	if err != nil {
@@ -413,7 +424,7 @@ func ParseCanonicalDeliveryBytes(b []byte) (index int, rHex string, cHex []strin
 	return int(idx), hex.EncodeToString(r), cHex, hex.EncodeToString(sig), hex.EncodeToString(proof), nil
 }
 
-//	u32 server_index | u32 w | w*(W0||W1) | w*7*W
+// u32 server_index | u32 w | w*(W0||W1) | w*7*W
 func CanonicalSchemeAOutputBytes(s *SchemeAOutputSubmission, elemWidth int) ([]byte, error) {
 	if len(s.Cts) != len(s.ZKPoCs) || len(s.Cts) == 0 {
 		return nil, Reject(CodeShapeMismatch, "cts/zkpocs length mismatch")

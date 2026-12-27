@@ -22,12 +22,12 @@ type Ledger interface {
 
 const (
 	// KeyC5Task / KeyC5Cert / KeyC5Fin / KeyC5DelPrefix / KeyC5DelIndex
-	KeyC5Task      = "c5task:"  // + taskID
-	KeyC5Cert      = "c5cert:"  // + taskID
-	KeyC5Fin       = "c5fin:"   // + taskID
-	KeyC5DelPrefix = "c5del:"   // + taskID + ":" + index
-	KeySATask      = "satask:"  // + taskID
-	KeySAOutPrefix = "saout:"   // + taskID + ":" + serverIndex
+	KeyC5Task       = "c5task:"   // + taskID
+	KeyC5Cert       = "c5cert:"   // + taskID
+	KeyC5Fin        = "c5fin:"    // + taskID
+	KeyC5DelPrefix  = "c5del:"    // + taskID + ":" + index
+	KeySATask       = "satask:"   // + taskID
+	KeySAOutPrefix  = "saout:"    // + taskID + ":" + serverIndex
 	KeySAParamsHash = "saparams:" // + taskID
 	KeyBenchPrefix  = "bench:"
 
@@ -43,24 +43,24 @@ func keySAOut(taskID string, serverIdx1Based int) string {
 }
 
 type Timing struct {
-	CertVerifyNS        int64 `json:"certificate_verify_ns"`
-	FinalityCheckNS     int64 `json:"finality_check_ns"`
-	ServerIndexNS       int64 `json:"server_index_ns"`
-	SignatureVerifyNS   int64 `json:"signature_verify_ns"`
-	ProofVerifyNS       int64 `json:"proof_verify_ns"`
-	StateReadNS         int64 `json:"state_read_ns"`
-	StateWritePrepareNS int64 `json:"state_write_prepare_ns"`
-	VerifyCoreNS        int64 `json:"verify_core_ns"`
-	ZKPoCVerifyNS       int64 `json:"zkpoc_verify_ns"`
-	CommitmentVerifyNS  int64 `json:"commitment_verify_ns"`
-	GroupCheckNS        int64 `json:"group_check_ns"`
+	CertVerifyNS            int64 `json:"certificate_verify_ns"`
+	FinalityCheckNS         int64 `json:"finality_check_ns"`
+	ServerIndexNS           int64 `json:"server_index_ns"`
+	SignatureVerifyNS       int64 `json:"signature_verify_ns"`
+	ProofVerifyNS           int64 `json:"proof_verify_ns"`
+	StateReadNS             int64 `json:"state_read_ns"`
+	StateWritePrepareNS     int64 `json:"state_write_prepare_ns"`
+	VerifyCoreNS            int64 `json:"verify_core_ns"`
+	ZKPoCVerifyNS           int64 `json:"zkpoc_verify_ns"`
+	CommitmentVerifyNS      int64 `json:"commitment_verify_ns"`
+	GroupCheckNS            int64 `json:"group_check_ns"`
 	StaticGroupValidationNS int64 `json:"static_group_validation_ns"`
 	RecordDecodeNS          int64 `json:"record_decode_ns"`
 	LedgerLogicNS           int64 `json:"ledger_logic_ns"`
 }
 
-//   chaincode response 500, Error handling success response. Value did not match schema:
-//   1. return: code is required  2. return: detail is required ...
+// chaincode response 500, Error handling success response. Value did not match schema:
+// 1. return: code is required  2. return: detail is required ...
 type Verdict struct {
 	OK             bool     `json:"ok"`
 	Code           string   `json:"code,omitempty" metadata:",optional"`
@@ -78,6 +78,9 @@ func RegisterC5Task(l Ledger, rec *model.PublicTaskRecord) (*Verdict, error) {
 	t0 := time.Now()
 	if err := rec.Validate(); err != nil {
 		return nil, err
+	}
+	if e := bound(l, rec.TaskID, rec); e != nil {
+		return nil, e
 	}
 	if b, err := l.GetState(KeyC5Task + rec.TaskID); err != nil {
 		return nil, err
@@ -132,7 +135,12 @@ func FinalizeC5State(l Ledger, taskID string, cert *model.CertificateRecord) (*V
 	if cert == nil {
 		return nil, nil, model.Reject(model.CodeInvalidCert, "nil certificate")
 	}
-	cert.TaskID = taskID
+	if e := bound(l, taskID, &rec); e != nil {
+		return nil, nil, e
+	}
+	if cert.TaskID != taskID || cert.Schema != model.SchemaID {
+		return nil, nil, model.Reject(model.CodeInvalidCert, "wrong task or schema")
+	}
 	if err := cert.ValidateCertShape(rec.N); err != nil {
 		return nil, nil, err
 	}
@@ -163,7 +171,9 @@ func FinalizeC5State(l Ledger, taskID string, cert *model.CertificateRecord) (*V
 	if cert.AlphaHex != rec.AlphaHex {
 		return nil, nil, model.Reject(model.CodeAlphaMismatch, "certificate alpha != registered alpha")
 	}
-	cert.CertHash = bridge.CertHash(cert)
+	if cert.CertHash != bridge.CertHash(cert) {
+		return nil, nil, model.Reject(model.CodeCertMismatch, "submitted hash")
+	}
 
 	fin := &model.FinalizedStateRecord{
 		Schema:        model.SchemaID,
@@ -183,7 +193,10 @@ func FinalizeC5State(l Ledger, taskID string, cert *model.CertificateRecord) (*V
 		if err := json.Unmarshal(prevRaw, &prev); err != nil {
 			return nil, nil, model.Reject(model.CodeMalformedRecord, "corrupt finality record")
 		}
-		if prev.AlphaHex == rec.AlphaHex {
+		if _, e := ReadFinal(l, taskID); e != nil {
+			return nil, nil, e
+		}
+		if prev.AlphaHex == rec.AlphaHex && prev.CertHash == cert.CertHash {
 			v := &Verdict{OK: true, TaskID: taskID, CertValid: validCount, CertThreshold: fin.CertThreshold,
 				Notes:  []string{"idempotent finalize (same alpha)"},
 				Timing: Timing{StateReadNS: readNS, CertVerifyNS: certNS, VerifyCoreNS: time.Since(tr0).Nanoseconds()}}
@@ -230,6 +243,9 @@ func QueryC5FinalizedState(l Ledger, taskID string) (*model.FinalizedStateRecord
 	}
 	if !fin.Finalized {
 		return nil, model.Reject(model.CodeFinalityPending, "state not finalized")
+	}
+	if _, e := ReadFinal(l, taskID); e != nil {
+		return nil, e
 	}
 	return &fin, nil
 }
@@ -281,7 +297,13 @@ func verifyC5DeliveryCore(l Ledger, taskID string, d *m1.Delivery, prover *m1.Pr
 	if !fin.Finalized || fin.AlphaHex != rec.AlphaHex {
 		return nil, nil, nil, nil, model.Reject(model.CodeFinalityPending, "ledger finality != registered alpha")
 	}
-	if cert.AlphaHex != rec.AlphaHex || cert.CertHash != bridge.CertHash(&cert) {
+	if e := bound(l, taskID, &rec); e != nil {
+		return nil, nil, nil, nil, e
+	}
+	if e := cert.ValidateCertShape(rec.N); e != nil {
+		return nil, nil, nil, nil, e
+	}
+	if fin.TaskID != taskID || fin.Schema != model.SchemaID || cert.Schema != model.SchemaID || fin.TaskVer != rec.TaskVer || fin.CertThreshold != rec.N-rec.F || fin.CertSigsValid != len(cert.Indices) || cert.TaskID != taskID || fin.CertHash != cert.CertHash || cert.AlphaHex != rec.AlphaHex || cert.CertHash != bridge.CertHash(&cert) {
 		return nil, nil, nil, nil, model.Reject(model.CodeCertMismatch, "ledger certificate does not match registered alpha")
 	}
 
@@ -396,6 +418,9 @@ func AcceptC5Delivery(l Ledger, taskID string, d *m1.Delivery, prover *m1.Prover
 }
 
 func CountAcceptedDeliveries(l Ledger, taskID string) (int, []int, error) {
+	if _, e := ReadEnrollment(l, taskID); e != nil {
+		return 0, nil, e
+	}
 	keys, err := rangeKeys(l, PrefixC5Del+taskID+":")
 	if err != nil {
 		return 0, nil, err
@@ -409,7 +434,10 @@ func CountAcceptedDeliveries(l Ledger, taskID string) (int, []int, error) {
 		}
 		var rec model.AcceptedDeliveryRecord
 		if err := json.Unmarshal(b, &rec); err != nil {
-			continue
+			return 0, nil, err
+		}
+		if _, e := GetAcceptedC5Delivery(l, taskID, rec.Index); e != nil {
+			return 0, nil, e
 		}
 		idx = append(idx, rec.Index)
 	}
@@ -600,7 +628,8 @@ func AcceptSchemeAOutput(l Ledger, taskID string, sub *model.SchemeAOutputSubmis
 	ctsBytes := len(sub.Cts) * 2 * width
 	zkpBytes := len(sub.ZKPoCs) * 7 * width
 	acc := &model.AcceptedSchemeAOutput{
-		Schema: model.SchemaID, TaskID: taskID, ServerIndex: sub.ServerIndex,
+		Submission: sub,
+		Schema:     model.SchemaID, TaskID: taskID, ServerIndex: sub.ServerIndex,
 		DigestHex:  v.AcceptedDigest,
 		CtsBytes:   ctsBytes,
 		ZKPoCBytes: zkpBytes,

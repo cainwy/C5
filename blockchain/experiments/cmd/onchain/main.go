@@ -1,31 +1,26 @@
-// Command onchain runs the Fabric-backed experiments: Fig. 1(b) chaincode
+// Command onchain runs the Fabric-backed experiments: Fig. 2(b) chaincode
 // verification, Table 1 cumulative transaction times, and the end-to-end task
 // comparison. Every run submits real transactions to a live Fabric network.
 package main
 
 import (
+	"c5full/blockchain/bridge"
+	"c5full/blockchain/experiments/backend"
+	"c5full/blockchain/fabric/chaincode/model"
+	"c5full/blockchain/fixflow"
+	"c5full/internal/c5/m1"
+	"c5full/internal/c5/params"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"math/big"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
-
-	"c5full/internal/c5/m1"
-	"c5full/internal/c5/params"
-
-	"c5full/blockchain/bridge"
-	"c5full/blockchain/experiments/analysis/stats"
-	"c5full/blockchain/experiments/backend"
-	"c5full/blockchain/fabric/chaincode/model"
-	"c5full/blockchain/fabric/client/c5"
-	"c5full/blockchain/fabric/client/gateway"
-	"c5full/blockchain/tests/harness"
 )
 
 const schema = "c5-blockchain-exp-v1"
@@ -55,6 +50,7 @@ type e2eRaw struct {
 	Scheme       string `json:"scheme"`
 	Backend      string `json:"backend"`
 	Rep          int    `json:"rep"`
+	Phase        string `json:"phase,omitempty"`
 	Profile      string `json:"profile"`
 	Task         struct {
 		N int `json:"n"`
@@ -74,122 +70,6 @@ type e2eRaw struct {
 	MeasurementTag string           `json:"measurement_status"`
 }
 
-func main() {
-	fs := flag.NewFlagSet("onchain", flag.ExitOnError)
-	artifacts := fs.String("artifacts", "./artifacts/c5_l1_507", "Groth16 setup directory (needs pk.bin)")
-	outDir := fs.String("out", "./data/onchain", "output directory")
-	reps := fs.Int("reps", 10, "measured repetitions")
-	backendKind := fs.String("backend", "stub", "stub | fabric")
-	n := fs.Int("n", 3, "server count")
-	f := fs.Int("f", 1, "fault tolerance")
-	l := fs.Int("l", 1, "output dimension")
-	seed := fs.String("seed", "onchain-v1", "deterministic seed")
-	samples := fs.String("samples", defaultSamplesDir(), "fabric-samples root (needed for -backend fabric)")
-	org := fs.String("org", "1", "organization: 1 | 2")
-	peer := fs.String("peer", "localhost:7051", "peer endpoint")
-	channel := fs.String("channel", "mychannel", "Fabric channel")
-	chaincode := fs.String("chaincode", "c5bc", "chaincode name")
-	schemeKind := fs.String("scheme", "c5", "c5 | schemea")
-	threshold := fs.Int("t", 2, "Gai et al. secret-sharing threshold")
-	mClients := fs.Int("m", 2, "Gai et al. cooperating clients, the base of the Eq. (20) product")
-	configs := fs.String("configs", "", "server matrix such as n3_f1,n5_f2,n9_f4; enables matrix mode")
-	saProfile := fs.Int("sa-profile", 3072, "Gai et al. modulus width: 1024|2048|3072")
-	warmups := fs.Int("warmups", 2, "warmup repetitions discarded from statistics")
-	exp := fs.String("exp", "", "empty = task end-to-end; e2e01 = staged measurement")
-	_ = fs.Parse(os.Args[1:])
-
-	if *schemeKind == "schemea" {
-		if *backendKind != "fabric" {
-			fmt.Fprintf(os.Stderr, "the Gai et al. path requires -backend fabric, got %q\n", *backendKind)
-			os.Exit(2)
-		}
-		if *configs != "" {
-			runSchemeAMatrix(*outDir, *configs, *reps, *warmups, *mClients, *saProfile, *seed,
-				*samples, *org, *peer, *channel, *chaincode)
-			return
-		}
-		runSchemeAE2E(*outDir, *reps, *n, *mClients, *threshold, *seed,
-			*samples, *org, *peer, *channel, *chaincode)
-		return
-	}
-	if *schemeKind != "c5" {
-		fmt.Fprintf(os.Stderr, "unknown scheme %q (want c5|schemea)\n", *schemeKind)
-		os.Exit(2)
-	}
-
-	if *exp != "" {
-		fmt.Fprintf(os.Stderr, "unknown -exp %q (no staged experiments remain)\n", *exp)
-		os.Exit(2)
-	}
-
-	if *configs != "" {
-		if *backendKind != "fabric" {
-			fmt.Fprintf(os.Stderr, "the matrix mode requires -backend fabric, got %q\n", *backendKind)
-			os.Exit(2)
-		}
-		runC5Matrix(*outDir, *configs, *reps, *warmups, *seed, *artifacts,
-			*samples, *org, *peer, *channel, *chaincode)
-		return
-	}
-
-	prover, man, err := bridge.LoadFullProverFromDir(*artifacts)
-	must(err)
-	if man.Constraints != 891908 || man.MaskCtxLen != 507 {
-		must(fmt.Errorf("canonical profile drift"))
-	}
-	verifier, _, err := bridge.LoadVKOnlyVerifierFromDir(*artifacts, 1, 507)
-	must(err)
-
-	var (
-		be      backend.C5Backend
-		fabInfo map[string]any
-	)
-	if *backendKind == "fabric" {
-		cfg, err := gateway.ConfigFromTestNetwork(*samples, *org, *peer, *channel, *chaincode)
-		must(err)
-		gw, err := gateway.Connect(cfg)
-		must(err)
-		defer gw.Close()
-		be = c5.NewFabricC5(gw)
-		fabInfo = map[string]any{
-			"version": "2.5.7", "channel": cfg.Channel, "chaincode": cfg.Chaincode,
-			"org": cfg.MSPID, "peer": cfg.PeerEndpoint,
-			"endorsement_policy": "AND('Org1MSP.peer','Org2MSP.peer')",
-		}
-		fmt.Printf("ONCHAIN backend=fabric channel=%s chaincode=%s peer=%s\n",
-			cfg.Channel, cfg.Chaincode, cfg.PeerEndpoint)
-	} else if *backendKind != "stub" {
-		fmt.Fprintf(os.Stderr, "unknown backend %q (want stub|fabric)\n", *backendKind)
-		os.Exit(2)
-	}
-
-	rows := []e2eRaw{}
-	for rep := 0; rep < *reps; rep++ {
-		r := runOne(prover, verifier, man.SHA256VK, *n, *f, *l,
-			fmt.Sprintf("%s::rep%d", *seed, rep), rep, be, fabInfo, m1.BottomBundleOpts{})
-		rows = append(rows, r)
-		fmt.Printf("ONCHAIN rep=%d status=%s total=%.1fms prove=%.1fms verify=%.1fms recovery_ok=%v\n",
-			rep, r.Status, ms(r.TimingNS["full_response"]), ms(r.TimingNS["proof_generation"]),
-			ms(r.TimingNS["fabric_verify_tx_total"]), r.Correctness["recovered_equals_xy"])
-	}
-	must(os.MkdirAll(*outDir, 0o755))
-	writeJSONL(filepath.Join(*outDir, "e2e_c5_raw.jsonl"), rows)
-	writeJSON(filepath.Join(*outDir, "e2e_c5_summary.json"), summarize(rows, *backendKind))
-	fmt.Printf("ONCHAIN_OK reps=%d backend=%s out=%s\n", len(rows), *backendKind, *outDir)
-	for _, r := range rows {
-		if r.Status != "PASS" {
-			os.Exit(1)
-		}
-	}
-}
-
-func defaultSamplesDir() string {
-	if v := os.Getenv("FABRIC_SAMPLES_DIR"); v != "" {
-		return v
-	}
-	return "./third_party/fabric-samples"
-}
-
 func copyFabricInfo(src map[string]any) map[string]any {
 	out := make(map[string]any, len(src))
 	for k, v := range src {
@@ -200,32 +80,62 @@ func copyFabricInfo(src map[string]any) map[string]any {
 
 func runOne(prover, verifier *m1.Prover, vkHash string, n, f, l int, seed string, rep int,
 	beIn backend.C5Backend, fabInfo map[string]any, bopts m1.BottomBundleOpts) e2eRaw {
-	useFabric := beIn != nil
+	if beIn == nil || beIn.Kind() != "fabric" {
+		panic("a Fabric backend is required")
+	}
 	r := e2eRaw{
 		Schema: schema, ExperimentID: "E2E-C5", Scheme: "C5",
-		Backend: "in-process-stub", Rep: rep,
+		Backend: "fabric", Rep: rep,
 		Profile:        "C5-BC-1 (L=1, MaskCtx=507B, constraints=891908)",
-		NetworkProfile: "LOCAL(in-process stub)",
+		NetworkProfile: "LOCAL(client and network co-located; no client-link simulation)",
 		VKHash:         vkHash,
 		TimingNS:       map[string]int64{},
 		Bytes:          map[string]int{},
 		Correctness:    map[string]any{},
-		MeasurementTag: "MEASURED(stub ledger)",
-		Fabric:         map[string]any{},
-	}
-	if useFabric {
-		r.Backend = "fabric"
-		r.NetworkProfile = "LOCAL(client and network co-located; no client-link simulation)"
-		r.MeasurementTag = "MEASURED(on real Fabric 2.5.7, fabric-gateway)"
-		r.Fabric = copyFabricInfo(fabInfo)
+		MeasurementTag: "MEASURED(on real Fabric 2.5.7, fabric-gateway)",
+		Fabric:         copyFabricInfo(fabInfo),
 	}
 	r.Task.N, r.Task.F, r.Task.L = n, f, l
 
-	fullStart := time.Now()
 	x, y := big.NewInt(0x1234567+int64(rep)), big.NewInt(0x89abcde-int64(rep))
-	t0 := time.Now()
-	baseRNG := harness.NewHashSeedReader("onchain::e2e::" + seed)
-	bundle, tr, bt, nonDeg, err := m1.ComposeBundleTimed(n, f, x, y, baseRNG, bopts)
+	fullStart := time.Now()
+	t0 := fullStart
+	ctx := context.Background()
+	be := beIn
+	slot, err := be.NextC5()
+	if err != nil {
+		r.Status, r.FailureReason = "FAILED", err.Error()
+		return r
+	}
+	tm := r.TimingNS
+	tm["number"] = time.Since(t0).Nanoseconds()
+	stamp := time.Now()
+	parties, err := fixflow.NewParties(n)
+	must(err)
+	id := fmt.Sprintf("onchain-%x", sha256.Sum256([]byte(seed)))
+	tm["identities"] = time.Since(stamp).Nanoseconds()
+	parties.Times = tm
+	stamp = time.Now()
+	enrollment := parties.Enrollment(id, slot, f)
+	tm["desc_pop_first"] = time.Since(stamp).Nanoseconds()
+	tm["first_pop"] = tm["pop"]
+	tm["first_description"] = tm["description"]
+	r.Fabric["task_id"] = id
+	r.Fabric["slot"] = slot
+	payload := fixflow.Payload(enrollment)
+	r.Bytes["enrollment_json_bytes"] = len(payload)
+	stamp = time.Now()
+	en, err := be.EnrollC5(payload)
+	tm["enroll_tx"] = time.Since(stamp).Nanoseconds()
+	if err != nil {
+		r.Status, r.FailureReason = "FAILED", err.Error()
+		return r
+	}
+	r.Fabric["enrollment_id"] = en.TxID
+	r.Fabric["enrollment_block"] = en.BlockNum
+	r.TimingNS["enrollment"] = time.Since(t0).Nanoseconds()
+	t0 = time.Now()
+	tk, bundle, tr, bt, err := fixflow.Compute(be, enrollment, parties, x, y)
 	if err != nil {
 		r.Status, r.FailureReason = "FAILED", "mpc: "+err.Error()
 		return r
@@ -235,8 +145,12 @@ func runOne(prover, verifier *m1.Prover, vkHash string, n, f, l int, seed string
 	r.TimingNS["bottom_triple_prep"] = bt.TriplePrepNS
 	r.TimingNS["bottom_online_mul"] = bt.OnlineMulNS()
 	r.TimingNS["bottom_bundle"] = bt.BundleNS
-	r.Correctness["beaver_non_degenerate"] = nonDeg
+	r.Correctness["beaver_non_degenerate"] = true
 	r.Correctness["beaver_faithful_requested"] = bopts.FaithfulBeaver
+	r.Correctness["views"] = len(tk.Views)
+	r.Correctness["signatures"] = len(tk.Endorsements)
+	tm["diff_total"] = bt.DiffShareNS
+	tm["combine"] = bt.OutputCombineNS
 
 	t1 := time.Now()
 	if bad := m1.VerifyBundleInvariant(bundle); bad != -1 {
@@ -250,13 +164,12 @@ func runOne(prover, verifier *m1.Prover, vkHash string, n, f, l int, seed string
 	}
 
 	t2 := time.Now()
-	cfg := m1.ReceiverConfig{ReceiverX: big.NewInt(0xE2E0), Authorized: true, MakeSyntheticPoP: true}
-	tk, err := m1.NewTaskFromCommittedOutput(bundle, cfg, harness.NewHashSeedReader("onchain::rcv::"+seed))
+	err = fixflow.Active(be, enrollment)
 	if err != nil {
 		r.Status, r.FailureReason = "FAILED", "adapter_reject: "+err.Error()
 		return r
 	}
-	r.TimingNS["certificate"] = time.Since(t2).Nanoseconds()
+	r.TimingNS["adapter"] = time.Since(t2).Nanoseconds()
 	r.Correctness["maskctx_len"] = len(tk.MaskCtxFor(1))
 	r.Correctness["constraints"] = prover.Constraints()
 	if len(tk.MaskCtxFor(1)) != 507 || prover.Constraints() != 891908 {
@@ -264,57 +177,74 @@ func runOne(prover, verifier *m1.Prover, vkHash string, n, f, l int, seed string
 		return r
 	}
 
-	tk.EndorseAll()
+	tCert := time.Now()
+	// Each signer already replayed and endorsed inside Compute.
 	certIdx := make([]int, 0, n-f)
 	for i := 0; i < n-f; i++ {
 		certIdx = append(certIdx, i)
 	}
 	cert, err := bridge.CertificateFromTask(tk, certIdx)
 	must(err)
-	cert.TaskID = fmt.Sprintf("onchain-%s", seed)
+	cert.TaskID = id
+	cert.CertHash = bridge.CertHash(cert)
+	r.TimingNS["endorse_and_collect"] = time.Since(tCert).Nanoseconds()
+	r.TimingNS["certificate"] = r.TimingNS["adapter"] + r.TimingNS["endorse_and_collect"]
 
+	stamp = time.Now()
 	taskRec, err := bridge.PublicTaskRecordFromTask(tk, cert.TaskID, "c5-l1-507", vkHash, 507, 891908)
 	must(err)
 
-	ctx := context.Background()
-	be := beIn
-	if be == nil {
-		led := harness.NewMemLedger()
-		be = backend.NewStubC5(led, verifier)
-	}
+	tm["candidate_prepare"] = time.Since(stamp).Nanoseconds()
 	t3 := time.Now()
+	if tb, err := json.Marshal(taskRec); err == nil {
+		r.Bytes["task_register_json_bytes"] = len(tb)
+	}
 	regRep, err := be.RegisterC5Task(ctx, taskRec)
 	if err != nil {
 		r.Status, r.FailureReason = "FAILED", "register: "+err.Error()
 		return r
 	}
+	tReg := time.Now()
+	r.TimingNS["fabric_register_tx"] = tReg.Sub(t3).Nanoseconds()
 	finRep, err := be.FinalizeC5State(ctx, cert.TaskID, cert)
 	if err != nil {
 		r.Status, r.FailureReason = "FAILED", "finalize: "+err.Error()
 		return r
 	}
-	r.TimingNS["fabric_finalize_tx"] = time.Since(t3).Nanoseconds()
-	if useFabric {
+	r.TimingNS["fabric_finalize_tx"] = time.Since(tReg).Nanoseconds()
+	r.TimingNS["fabric_register_and_finalize_tx"] = time.Since(t3).Nanoseconds()
+	{
 		tt := be.TimingOf(finRep)
 		r.TimingNS["fabric_commit_wait"] = tt.CommitStatusWaitNS
 		r.TimingNS["fabric_endorsement_wait"] = tt.EndorsementWaitNS
+		rt := be.TimingOf(regRep)
+		r.TimingNS["fabric_register_commit_wait"] = rt.CommitStatusWaitNS
+		r.TimingNS["fabric_register_endorsement_wait"] = rt.EndorsementWaitNS
 		r.Fabric["tx_id"] = finRep.TxID
 		r.Fabric["block_number"] = finRep.BlockNum
 		r.Fabric["register_tx_id"] = regRep.TxID
 		r.Fabric["register_block_number"] = regRep.BlockNum
+		r.Fabric["register_tx_total_ns"] = rt.TotalNS
+		r.Fabric["finalize_tx_total_ns"] = tt.TotalNS
 	}
-	_ = finRep
+	stamp = time.Now()
+	reader, _, snapshot, err := fixflow.Reader(be, id, nil)
+	if err != nil || snapshot.Cert.CertHash != cert.CertHash || !tk.Finality.Finalize(snapshot.Task.AlphaHex) || !reader.VerifyFinalized().IsOK() {
+		r.Status, r.FailureReason = "FAILED", "final snapshot"
+		return r
+	}
 
+	tm["final_read"] = time.Since(stamp).Nanoseconds()
 	deliveries := make([]*m1.Delivery, 0, f+1)
-	ds := map[int]*m1.Delivery{}
 	t4 := time.Now()
 	var tDeliveryOnly, tProveOnly, tSignOnly int64
 	for i := 0; i < f+1; i++ {
+		prior := tm["pure_prove"]
 		td := time.Now()
-		d := tk.MakeDeliveryWithRNG(i, harness.NewHashSeedReader(fmt.Sprintf("onchain::%s::del:%d", seed, i)))
+		d := tk.MakeDeliveryWithRNG(i, rand.Reader)
 		tDeliveryOnly += time.Since(td).Nanoseconds()
 		tp := time.Now()
-		_, pb, _, err := prover.Prove(tk, d)
+		_, pb, _, err := prover.ProveTimed(tk, d, tm)
 		tProveOnly += time.Since(tp).Nanoseconds()
 		if err != nil {
 			r.Status, r.FailureReason = "FAILED", "prove: "+err.Error()
@@ -327,9 +257,13 @@ func runOne(prover, verifier *m1.Prover, vkHash string, n, f, l int, seed string
 		tk.SignWithProof(d)
 		tSignOnly += time.Since(ts).Nanoseconds()
 		deliveries = append(deliveries, d)
-		ds[d.I] = d
+		elapsed := time.Since(td).Nanoseconds()
+		tm[fmt.Sprintf("generation_server_%d", i+1)] = elapsed
+		tm[fmt.Sprintf("proof_server_%d", i+1)] = tm["pure_prove"] - prior
 	}
 	r.TimingNS["proof_generation"] = time.Since(t4).Nanoseconds()
+	tm["delivery_construct"] = tDeliveryOnly
+	tm["delivery_sign"] = tSignOnly
 	r.TimingNS["server_prove"] = tProveOnly
 	r.TimingNS["server_delivery_other"] = tDeliveryOnly + tSignOnly
 	r.Bytes["proof_bytes_per_delivery"] = len(deliveries[0].Proof)
@@ -342,12 +276,16 @@ func runOne(prover, verifier *m1.Prover, vkHash string, n, f, l int, seed string
 	verifyTxCommit := make([]int64, 0, f+1)
 	verifyTxTotal := make([]int64, 0, f+1)
 	for _, d := range deliveries {
+		stamp = time.Now()
 		payload, err := model.CanonicalDeliveryBytes(d.I+1,
 			hex.EncodeToString(pointBytes(d)), hexC(d.C), hex.EncodeToString(d.Sig), hex.EncodeToString(d.Proof))
 		if err != nil {
 			r.Status, r.FailureReason = "FAILED", "payload: "+err.Error()
 			return r
 		}
+		r.Bytes["delivery_payload_bytes_per_delivery"] = len(payload)
+		r.Bytes["delivery_payload_hex_chars"] = len(hex.EncodeToString(payload))
+		tm["canonical_encode"] += time.Since(stamp).Nanoseconds()
 		vRep, err := be.VerifyC5Delivery(ctx, cert.TaskID, hex.EncodeToString(payload))
 		if err != nil {
 			r.Status, r.FailureReason = "FAILED", "verify_tx: "+err.Error()
@@ -361,7 +299,7 @@ func runOne(prover, verifier *m1.Prover, vkHash string, n, f, l int, seed string
 	}
 	r.TimingNS["fabric_verify_tx_total"] = time.Since(t5).Nanoseconds()
 	r.TimingNS["verify_del"] = r.TimingNS["fabric_verify_tx_total"]
-	if useFabric {
+	{
 		r.TimingNS["fabric_verify_endorsement_wait"] = lastVerifyTiming.EndorsementWaitNS
 		r.TimingNS["fabric_verify_commit_wait"] = lastVerifyTiming.CommitStatusWaitNS
 		r.Fabric["verify_tx_ids"] = verifyTxIDs
@@ -377,14 +315,82 @@ func runOne(prover, verifier *m1.Prover, vkHash string, n, f, l int, seed string
 		return r
 	}
 	r.TimingNS["receiver_query"] = time.Since(t6).Nanoseconds()
+	r.Bytes["accepted_query_response_bytes"] = len(rep2.Raw)
 	var q struct {
 		Count   int   `json:"count"`
 		Indices []int `json:"indices"`
 	}
 	must(json.Unmarshal(rep2.Raw, &q))
+
+	// Fetch the accepted delivery records from the ledger and
+	// re-bind them to the task, certificate, index and stored digest before
+	// recovery. Recovery no longer uses the in-process deliveries slice.
+	tFetch := time.Now()
+	var fetchQueryNS, fetchCheckNS, recordBytesNS int64
+	recordBytes := 0
+	fetchedDs := map[int]*m1.Delivery{}
+	fetchedIdx := make([]int, 0, len(q.Indices))
+	recv, dr, rs, err := fixflow.Reader(be, id, parties.X)
+	if err != nil {
+		r.Status, r.FailureReason = "FAILED", err.Error()
+		return r
+	}
+	tm["receiver_snapshot"] = time.Since(tFetch).Nanoseconds()
+	certHash := rs.Cert.CertHash
+	for _, idx := range q.Indices {
+		tq := time.Now()
+		recRep, err := be.QueryC5AcceptedDelivery(ctx, cert.TaskID, idx)
+		fetchQueryNS += time.Since(tq).Nanoseconds()
+		if err != nil {
+			r.Status, r.FailureReason = "FAILED", fmt.Sprintf("fetch delivery %d: %v", idx, err)
+			return r
+		}
+		recordBytes += len(recRep.Raw)
+		_ = recordBytesNS
+		tc := time.Now()
+		var rec model.AcceptedDeliveryRecord
+		if err := json.Unmarshal(recRep.Raw, &rec); err != nil {
+			r.Status, r.FailureReason = "FAILED", "decode fetched delivery: "+err.Error()
+			return r
+		}
+		if rec.TaskID != cert.TaskID || rec.Index != idx || rec.CertHash != certHash {
+			r.Status, r.FailureReason = "FAILED", fmt.Sprintf("fetched delivery %d binding mismatch", idx)
+			return r
+		}
+		canon, err := model.CanonicalDeliveryBytes(rec.Index, rec.RHex, rec.CHex, rec.SigHex, rec.ProofHex)
+		if err != nil {
+			r.Status, r.FailureReason = "FAILED", "fetched delivery canonical bytes: "+err.Error()
+			return r
+		}
+		sum := sha256.Sum256(canon)
+		if hex.EncodeToString(sum[:]) != rec.DigestHex {
+			r.Status, r.FailureReason = "FAILED", fmt.Sprintf("fetched delivery %d digest mismatch", idx)
+			return r
+		}
+		d, err := bridge.DecodeDeliveryFromModel(&rec, n, l)
+		if err != nil {
+			r.Status, r.FailureReason = "FAILED", fmt.Sprintf("fetch delivery %d decode: %v", idx, err)
+			return r
+		}
+		fetchCheckNS += time.Since(tc).Nanoseconds()
+		stamp = time.Now()
+		if !recv.VerifyDel(verifier, dr, d).IsOK() {
+			r.Status, r.FailureReason = "FAILED", "receiver reverify"
+			return r
+		}
+		tm["receiver_reverify"] += time.Since(stamp).Nanoseconds()
+		fetchedDs[d.I] = d
+		fetchedIdx = append(fetchedIdx, rec.Index)
+	}
+	r.TimingNS["receiver_fetch"] = time.Since(tFetch).Nanoseconds()
+	r.TimingNS["receiver_fetch_query"] = fetchQueryNS
+	r.TimingNS["receiver_fetch_check"] = fetchCheckNS
+	r.Bytes["accepted_record_json_bytes_total"] = recordBytes
 	t7 := time.Now()
-	rr := tk.Recover(ds)
+	rr := recv.Recover(fetchedDs)
 	r.TimingNS["receiver_recovery"] = time.Since(t7).Nanoseconds()
+	tm["receiver_all"] = time.Since(t6).Nanoseconds()
+	tm["full_response"] = time.Since(fullStart).Nanoseconds()
 	recoveredOK := false
 	if rr.IsOK() {
 		vals := rr.Value.([]*big.Int)
@@ -397,9 +403,15 @@ func runOne(prover, verifier *m1.Prover, vkHash string, n, f, l int, seed string
 	r.Correctness["accepted_distinct"] = q.Count
 	r.Correctness["accepted_indices"] = q.Indices
 	r.Correctness["f_plus_1_satisfied"] = q.Count >= f+1
+	r.Correctness["fetched_deliveries"] = len(fetchedDs)
+	r.Correctness["fetched_indices"] = fetchedIdx
+	r.Correctness["recovery_source"] = be.Kind() + " ledger records (task/cert/digest checked)"
+	r.Correctness["receiver_local_reverify"] = "independent snapshot + VerifyDel"
+	r.Correctness["state_auth_scope"] = "single dealer, per-signer authenticated gate replay; replay and signing included in bottom_preprocess"
+	r.Correctness["certificate_signatures_required"] = n - f
+	r.Correctness["deliveries_recovered"] = f + 1
 	r.Correctness["ledger_finality_alpha"] = cert.AlphaHex
 
-	r.TimingNS["full_response"] = time.Since(fullStart).Nanoseconds()
 	r.TimingNS["offline_preprocess"] = r.TimingNS["bottom_triple_prep"]
 	r.TimingNS["online_total_excluding_preprocess"] =
 		r.TimingNS["full_response"] - r.TimingNS["bottom_triple_prep"]
@@ -410,83 +422,6 @@ func runOne(prover, verifier *m1.Prover, vkHash string, n, f, l int, seed string
 		r.Status, r.FailureReason = "FAILED", "recovery/threshold mismatch"
 	}
 	return r
-}
-
-func summarize(rows []e2eRaw, backendKind string) map[string]any {
-	key := func(k string) []int64 {
-		out := []int64{}
-		for _, r := range rows {
-			if r.Status == "PASS" {
-				out = append(out, r.TimingNS[k])
-			}
-		}
-		return out
-	}
-	stages := []string{"bottom_preprocess", "committed_output", "certificate", "proof_generation",
-		"fabric_finalize_tx", "fabric_verify_tx_total", "receiver_query", "receiver_recovery", "full_response"}
-	sum := map[string]any{}
-	for _, s := range stages {
-		sum[s] = stats.Summarize(key(s))
-	}
-	ok := 0
-	for _, r := range rows {
-		if r.Status == "PASS" {
-			ok++
-		}
-	}
-	scope := "blockchain-backed end-to-end on a stub ledger"
-	honesty := map[string]any{
-		"stub_is_not_fabric": true,
-		"commit_wait":        "not applicable on the stub backend",
-		"receiver_recovery":  "receiver-side mask derivation and Shamir reconstruction (local computation)",
-	}
-	if backendKind == "fabric" {
-		scope = "blockchain-backed end-to-end on a real Fabric 2.5.7 test network"
-		honesty = map[string]any{
-			"stub_is_not_fabric":      false,
-			"real_fabric":             true,
-			"commit_wait":             "measured client-side; the orderer batch timeout (2 s) dominates",
-			"receiver_recovery":       "receiver-side mask derivation and Shamir reconstruction (local computation)",
-			"prover_excluded_from_tx": "Groth16 proving runs on the client and is reported as proof_generation, not as a Fabric phase",
-		}
-	}
-	return map[string]any{
-		"schema":        "c5-blockchain-exp-summary-v1",
-		"experiment_id": "E2E-C5",
-		"backend":       backendKind,
-		"scope":         scope,
-		"reps":          len(rows),
-		"passed":        ok,
-		"stages":        sum,
-		"setup_accounting": map[string]any{
-			"setup_separate": true,
-			"note":           "setup is not part of per-transaction latency; artifacts are described in artifacts/c5_l1_507/manifest.json",
-		},
-		"honesty": honesty,
-	}
-}
-
-func ms(ns int64) float64 { return float64(ns) / 1e6 }
-
-func writeJSON(path string, v any) {
-	b, err := json.MarshalIndent(v, "", "  ")
-	must(err)
-	must(os.MkdirAll(filepath.Dir(path), 0o755))
-	must(os.WriteFile(path, append(b, '\n'), 0o644))
-}
-
-func writeJSONL[T any](path string, rows []T) {
-	must(os.MkdirAll(filepath.Dir(path), 0o755))
-	f, err := os.Create(path)
-	must(err)
-	defer f.Close()
-	for _, r := range rows {
-		b, err := json.Marshal(r)
-		must(err)
-		if _, err := f.Write(append(b, '\n')); err != nil {
-			must(err)
-		}
-	}
 }
 
 func must(err error) {

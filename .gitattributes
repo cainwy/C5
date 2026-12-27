@@ -1,0 +1,4 @@
+# Scripts shared by Windows and WSL must keep LF endings.
+*.sh text eol=lf
+*.env text eol=lf
+Dockerfile text eol=lf

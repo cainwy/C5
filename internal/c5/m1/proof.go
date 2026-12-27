@@ -8,6 +8,7 @@ package m1
 import (
 	"bytes"
 	"math/big"
+	"time"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark-crypto/ecc/secp256k1"
@@ -125,6 +126,10 @@ func (p *Prover) Constraints() int { return p.Ccs.GetNbConstraints() }
 // Prove produces a Groth16 proof for server i's delivery and returns it with
 // the serialized bytes and the public witness.
 func (p *Prover) Prove(t *Task, d *Delivery) (groth16.Proof, []byte, witness.Witness, error) {
+	return p.ProveTimed(t, d, nil)
+}
+func (p *Prover) ProveTimed(t *Task, d *Delivery, ns map[string]int64) (groth16.Proof, []byte, witness.Witness, error) {
+	start := time.Now()
 	w := buildRdElWitness(t, d)
 	sec, err := frontend.NewWitness(w, ecc.BLS12_381.ScalarField())
 	if err != nil {
@@ -134,13 +139,24 @@ func (p *Prover) Prove(t *Task, d *Delivery) (groth16.Proof, []byte, witness.Wit
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if ns != nil {
+		ns["witness"] += time.Since(start).Nanoseconds()
+	}
+	start = time.Now()
 	pf, err := groth16.Prove(p.Ccs, p.Pk, sec)
+	if ns != nil {
+		ns["pure_prove"] += time.Since(start).Nanoseconds()
+	}
+	start = time.Now()
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	var buf bytes.Buffer
 	if _, err := pf.WriteTo(&buf); err != nil {
 		return nil, nil, nil, err
+	}
+	if ns != nil {
+		ns["proof_encode"] += time.Since(start).Nanoseconds()
 	}
 	return pf, buf.Bytes(), pub, nil
 }

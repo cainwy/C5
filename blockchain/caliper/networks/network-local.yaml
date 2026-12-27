@@ -1,0 +1,38 @@
+# Local Fabric test-network. Paths are relative to blockchain/caliper.
+name: c5-fabric-local
+version: "2.0.0"
+
+caliper:
+  blockchain: fabric
+  sutOptions:
+    mutualTls: false          # test-network enables server TLS only
+
+channels:
+  - channelName: c5paperexperiment
+    contracts:
+      - id: c5bc             # chaincode name, matching CC_NAME in up.sh and deploy.sh
+
+organizations:
+  - mspid: Org1MSP
+    identities:
+      certificates:
+        - name: User1
+          clientPrivateKey:
+            path: ../third_party/fabric-samples/test-network/organizations/peerOrganizations/org1.example.com/users/User1@org1.example.com/msp/keystore/priv_sk
+          clientSignedCert:
+            path: ../third_party/fabric-samples/test-network/organizations/peerOrganizations/org1.example.com/users/User1@org1.example.com/msp/signcerts/User1@org1.example.com-cert.pem
+    connectionProfile:
+      path: ../third_party/fabric-samples/test-network/organizations/peerOrganizations/org1.example.com/connection-org1.yaml
+      discover: true
+
+  - mspid: Org2MSP
+    identities:
+      certificates:
+        - name: User1
+          clientPrivateKey:
+            path: ../third_party/fabric-samples/test-network/organizations/peerOrganizations/org2.example.com/users/User1@org2.example.com/msp/keystore/priv_sk
+          clientSignedCert:
+            path: ../third_party/fabric-samples/test-network/organizations/peerOrganizations/org2.example.com/users/User1@org2.example.com/msp/signcerts/User1@org2.example.com-cert.pem
+    connectionProfile:
+      path: ../third_party/fabric-samples/test-network/organizations/peerOrganizations/org2.example.com/connection-org2.yaml
+      discover: true

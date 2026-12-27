@@ -1,0 +1,20 @@
+{
+  "name": "c5-blockchain-caliper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "C5 and finite-field verification workloads for Hyperledger Fabric",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "verify": "caliper launch manager --caliper-workspace . --caliper-benchconfig benchmarks/benchmark-throughput-node22-headline.yaml --caliper-networkconfig networks/network-run.yaml --caliper-report-path report.html --caliper-report-format html"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.13.1",
+    "@hyperledger/caliper-cli": "0.7.1",
+    "@hyperledger/caliper-core": "0.7.1",
+    "@hyperledger/caliper-fabric": "0.7.1",
+    "@hyperledger/fabric-gateway": "^1.7.1"
+  }
+}

@@ -1,21 +1,49 @@
-# Generated measurements, figures, build products and trial keys
+# Local outputs and generated cryptographic material
+/bin/
 /data/
 /figures/
-/bin/
+/raw/
+/results/
+/blockchain/data/
 /blockchain/artifacts/
+/blockchain/fixtures/
 /blockchain/third_party/
-/blockchain/caliper/node_modules/
+/blockchain/fabric/ccaas/build/
+/blockchain/fabric/ccaas/connection.json
+/blockchain/caliper/fixtures/
 /blockchain/caliper/reports/
+/blockchain/caliper/networks/network-run.yaml
 /blockchain/caliper/.caliper/
-# Local credentials and transient Fabric identity material
+/blockchain/caliper/*.html
+/blockchain/caliper/*-lock.json
+node_modules/
+*.bin
+*.exe
+*.dll
+*.so
+*.test
+*.out
+*.log
+*.jsonl
+*.csv
+*.pcap*
+*.zip
+*.tar*
+*.pdf
+*.aux
+*.tex
+# Identities and environment
 .env
 .env.*
-*.pem
 *.key
+*.pem
+*.crt
 *.p12
 *.pfx
-*.log
-# Editors / caches
+*_sk
+organizations/
+keystore/
+# Local tools
 __pycache__/
 *.pyc
 .vscode/

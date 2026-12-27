@@ -1,6 +1,5 @@
 package contracts
 
-
 import (
 	"encoding/json"
 
@@ -28,6 +27,9 @@ func (c *C5Contract) RegisterC5Task(ctx contractapi.TransactionContextInterface,
 	l, err := ledgerOf(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if e := registrar(ctx); e != nil {
+		return nil, e
 	}
 	var rec model.PublicTaskRecord
 	if err := json.Unmarshal([]byte(payloadJSON), &rec); err != nil {
@@ -123,22 +125,38 @@ func (c *C5Contract) QueryC5AcceptedDeliveries(ctx contractapi.TransactionContex
 	return string(b), nil
 }
 
+func (c *C5Contract) QueryC5AcceptedDelivery(ctx contractapi.TransactionContextInterface, taskID string, index int) (string, error) {
+	l, err := ledgerOf(ctx)
+	if err != nil {
+		return "", err
+	}
+	rec, err := verify.GetAcceptedC5Delivery(l, taskID, index)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
 func (c *C5Contract) C5ChaincodeProfile(ctx contractapi.TransactionContextInterface) (string, error) {
 	res, err := c.resources()
 	if err != nil {
 		return "", err
 	}
 	out := map[string]any{
-		"schema":        model.SchemaID,
-		"contract":      "C5Contract",
-		"profile_id":    res.Manifest.ProfileID,
-		"L":             res.Manifest.L,
-		"maskctx_len":   res.Manifest.MaskCtxLen,
-		"constraints":   res.Manifest.Constraints,
-		"vk_hash":       res.VKHash,
-		"vk_size":       res.Manifest.SizeVK,
+		"schema":          model.SchemaID,
+		"contract":        "C5Contract",
+		"profile_id":      res.Manifest.ProfileID,
+		"L":               res.Manifest.L,
+		"maskctx_len":     res.Manifest.MaskCtxLen,
+		"constraints":     res.Manifest.Constraints,
+		"vk_hash":         res.VKHash,
+		"vk_size":         res.Manifest.SizeVK,
 		"pk_in_chaincode": false,
-		"verify_order":  []string{"certificate", "finality", "index", "signature", "groth16-proof"},
+		"verify_order":    []string{"certificate", "finality", "index", "signature", "groth16-proof"},
 	}
 	b, err := json.Marshal(out)
 	if err != nil {

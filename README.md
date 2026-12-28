@@ -1,5 +1,9 @@
 # Delivery protocol — experiment artefact
 
+---
+The new experiments for R1 are on the branch 'R1'
+---
+
 ## Dependencies
 
 | Component                | Version | Notes                                                        |
